@@ -1,0 +1,94 @@
+<?php
+
+namespace App\Http\Controllers\Merchant;
+
+use App\Http\Controllers\Controller;
+use App\Models\Customer;
+use App\Models\CustomerPass;
+use App\Models\NotificationLog;
+use App\Models\PassTransaction;
+use App\Services\Wallet\QrCodeService;
+use Illuminate\Http\Request;
+use Illuminate\View\View;
+
+class MerchantDashboardController extends Controller
+{
+    public function __construct(private QrCodeService $qrCode) {}
+
+    public function index(Request $request): View
+    {
+        $merchant = $request->user()->merchant()->with(['plan', 'activeProgram', 'branches'])->firstOrFail();
+
+        $totalCustomers = Customer::where('merchant_id', $merchant->id)->count();
+        $returningCustomers = Customer::where('merchant_id', $merchant->id)->where('total_visits', '>=', 2)->count();
+        $retentionRate = $totalCustomers > 0 ? round(($returningCustomers / $totalCustomers) * 100, 1) : 0;
+
+        $totalPasses = CustomerPass::where('merchant_id', $merchant->id)->count();
+        $totalVisits = PassTransaction::where('merchant_id', $merchant->id)->whereIn('type', ['earn_stamp', 'earn_points', 'earn_cashback'])->count();
+        $pushesThisMonth = NotificationLog::where('merchant_id', $merchant->id)->whereMonth('sent_at', now()->month)->count();
+
+        $platformBreakdown = CustomerPass::where('merchant_id', $merchant->id)
+            ->selectRaw('COALESCE(wallet_platform, "web") as platform, COUNT(*) as total')
+            ->groupBy('platform')
+            ->pluck('total', 'platform');
+
+        $topCustomers = Customer::where('merchant_id', $merchant->id)
+            ->orderByDesc('total_visits')
+            ->take(5)
+            ->get();
+
+        $branchStats = $merchant->branches->map(function ($branch) {
+            return [
+                'name' => $branch->name,
+                'visits' => PassTransaction::where('branch_id', $branch->id)->count(),
+                'is_active' => $branch->is_active,
+            ];
+        });
+
+        // Peak hours distribution (works across SQLite and MySQL)
+        $peakHours = array_fill(0, 24, 0);
+        PassTransaction::where('merchant_id', $merchant->id)
+            ->where('created_at', '>=', now()->subDays(30))
+            ->get(['created_at'])
+            ->each(function ($tx) use (&$peakHours) {
+                $peakHours[$tx->created_at->hour]++;
+            });
+
+        $joinUrl = url("/join/{$merchant->slug}");
+        $subscriptionNotifications = NotificationLog::where('merchant_id', $merchant->id)
+            ->where('channel', 'dashboard_subscription')
+            ->latest('sent_at')
+            ->take(3)
+            ->get();
+
+        return view('merchant.dashboard', [
+            'merchant' => $merchant,
+            'program' => $merchant->activeProgram,
+            'totalCustomers' => $totalCustomers,
+            'retentionRate' => $retentionRate,
+            'totalPasses' => $totalPasses,
+            'totalVisits' => $totalVisits,
+            'pushesThisMonth' => $pushesThisMonth,
+            'platformBreakdown' => $platformBreakdown,
+            'topCustomers' => $topCustomers,
+            'branchStats' => $branchStats,
+            'peakHours' => $peakHours,
+            'joinUrl' => $joinUrl,
+            'joinQrSvg' => $this->qrCode->svg($joinUrl, 6),
+            'subscriptionNotifications' => $subscriptionNotifications,
+        ]);
+    }
+
+    public function standee(Request $request): View
+    {
+        $merchant = $request->user()->merchant()->with('activeProgram')->firstOrFail();
+        $joinUrl = url("/join/{$merchant->slug}");
+
+        return view('merchant.standee', [
+            'merchant' => $merchant,
+            'program' => $merchant->activeProgram,
+            'joinUrl' => $joinUrl,
+            'joinQrSvg' => $this->qrCode->svg($joinUrl, 10),
+        ]);
+    }
+}

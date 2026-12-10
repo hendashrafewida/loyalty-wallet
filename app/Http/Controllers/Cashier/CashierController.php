@@ -1,0 +1,240 @@
+<?php
+
+namespace App\Http\Controllers\Cashier;
+
+use App\Http\Controllers\Controller;
+use App\Models\Branch;
+use App\Models\CustomerPass;
+use App\Models\Merchant;
+use App\Models\PassTransaction;
+use App\Models\StaffMember;
+use App\Services\Loyalty\LoyaltyEngineService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\View\View;
+use InvalidArgumentException;
+
+class CashierController extends Controller
+{
+    public function __construct(private LoyaltyEngineService $loyaltyEngine) {}
+
+    public function index(Request $request, Merchant $merchant): View
+    {
+        $merchant->enforceExpiredSubscription();
+        abort_unless($merchant->is_active, 404);
+        $staff = $this->authenticatedStaff($request, $merchant);
+        $branches = $merchant->branches()->where('is_active', true)->get();
+        $program = $merchant->activeProgram()->first();
+        $recentTransactions = $staff
+            ? PassTransaction::with(['pass.customer', 'branch'])
+                ->where('merchant_id', $merchant->id)
+                ->latest()
+                ->take(10)
+                ->get()
+            : collect();
+
+        return view('cashier.scanner', [
+            'merchant' => $merchant,
+            'staff' => $staff,
+            'branches' => $branches,
+            'program' => $program,
+            'recentTransactions' => $recentTransactions,
+        ]);
+    }
+
+    public function verifyPin(Request $request, Merchant $merchant): RedirectResponse
+    {
+        $request->validate([
+            'pin' => ['required', 'string', 'min:4', 'max:10'],
+        ]);
+
+        $staffMembers = $merchant->staffMembers()->where('is_active', true)->get();
+        $matched = $staffMembers->first(fn (StaffMember $s) => $s->verifyPin((string) $request->input('pin')));
+
+        if (! $matched) {
+            return back()->withErrors(['pin' => 'رمز الـ PIN غير صحيح أو الموظف غير نشط.']);
+        }
+
+        $matched->update(['last_active_at' => now()]);
+        $request->session()->put("cashier_staff_{$merchant->id}", $matched->id);
+
+        return redirect()->route('cashier.index', $merchant->slug);
+    }
+
+    public function logout(Request $request, Merchant $merchant): RedirectResponse
+    {
+        $request->session()->forget("cashier_staff_{$merchant->id}");
+
+        return redirect()->route('cashier.index', $merchant->slug);
+    }
+
+    public function lookup(Request $request, Merchant $merchant): JsonResponse
+    {
+        if (! $this->authenticatedStaff($request, $merchant)) {
+            return response()->json(['message' => 'يرجى تسجيل الدخول برمز الكاشير أولاً.'], 401);
+        }
+
+        $query = trim((string) $request->input('query', ''));
+        if ($query === '') {
+            return response()->json(['message' => 'أدخل رقم الكارت أو رقم الموبايل.'], 422);
+        }
+
+        $publicToken = null;
+        $cardPath = parse_url($query, PHP_URL_PATH);
+        if (preg_match('/^[a-f0-9]{64}$/D', $query)) {
+            $publicToken = $query;
+        } elseif (is_string($cardPath) && preg_match('#(?:^|/)card/([a-f0-9]{64})/?$#', $cardPath, $matches)) {
+            $publicToken = $matches[1];
+        }
+
+        $pass = CustomerPass::with(['customer', 'program'])
+            ->where('merchant_id', $merchant->id)
+            ->where(function ($q) use ($query, $publicToken) {
+                $q->where('serial_number', $query);
+                if ($publicToken !== null) {
+                    $q->orWhere('public_token', $publicToken);
+                }
+                $q->orWhereHas('customer', fn ($c) => $c->where('phone', 'like', "%{$query}%"));
+            })
+            ->first();
+
+        if (! $pass) {
+            return response()->json(['message' => 'لم يتم العثور على كارت مطابق لهذا العميل.'], 404);
+        }
+
+        return response()->json([
+            'pass' => [
+                'id' => $pass->id,
+                'serial_number' => $pass->serial_number,
+                'customer_name' => $pass->customer->name,
+                'customer_phone' => $pass->customer->phone,
+                'total_visits' => $pass->customer->total_visits,
+                'stamps_balance' => $pass->stamps_balance,
+                'stamps_required' => $pass->program->stamps_required,
+                'points_balance' => $pass->points_balance,
+                'cashback_balance' => (float) $pass->cashback_balance,
+                'tier_name' => $pass->tier_name,
+                'available_rewards' => $pass->available_rewards,
+                'program_type' => $pass->program->type,
+                'reward_title' => $pass->program->reward_title,
+                'balance_label' => $pass->balanceLabel(),
+            ],
+        ]);
+    }
+
+    public function earn(Request $request, Merchant $merchant): JsonResponse
+    {
+        $staff = $this->authenticatedStaff($request, $merchant);
+        if (! $staff) {
+            return response()->json(['message' => 'يرجى تسجيل الدخول برمز الكاشير أولاً.'], 401);
+        }
+
+        $data = $request->validate([
+            'serial_number' => ['required', 'string'],
+            'purchase_amount' => ['nullable', 'numeric', 'min:0'],
+            'stamps_count' => ['nullable', 'integer', 'min:1', 'max:20'],
+            'branch_id' => ['nullable', 'integer'],
+            'note' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $pass = CustomerPass::where('merchant_id', $merchant->id)
+            ->where('serial_number', $data['serial_number'])
+            ->firstOrFail();
+
+        $branch = null;
+        $branchId = $data['branch_id'] ?? $staff->branch_id;
+        if ($branchId) {
+            $branch = Branch::where('merchant_id', $merchant->id)->find($branchId);
+        }
+
+        $result = $this->loyaltyEngine->recordVisitAndEarn(
+            $pass,
+            purchaseAmount: (float) ($data['purchase_amount'] ?? 0),
+            stampsCount: (int) ($data['stamps_count'] ?? 1),
+            branch: $branch,
+            staff: $staff,
+            note: $data['note'] ?? null,
+        );
+
+        $pass->refresh()->load(['customer', 'program']);
+
+        return response()->json([
+            'message' => 'تم تسجيل الزيارة وتحديث الكارت بنجاح!',
+            'referral_triggered' => $result['referral_triggered'],
+            'pass' => [
+                'serial_number' => $pass->serial_number,
+                'stamps_balance' => $pass->stamps_balance,
+                'points_balance' => $pass->points_balance,
+                'cashback_balance' => (float) $pass->cashback_balance,
+                'tier_name' => $pass->tier_name,
+                'available_rewards' => $pass->available_rewards,
+                'balance_label' => $pass->balanceLabel(),
+            ],
+        ]);
+    }
+
+    public function redeem(Request $request, Merchant $merchant): JsonResponse
+    {
+        $staff = $this->authenticatedStaff($request, $merchant);
+        if (! $staff) {
+            return response()->json(['message' => 'يرجى تسجيل الدخول برمز الكاشير أولاً.'], 401);
+        }
+
+        $data = $request->validate([
+            'serial_number' => ['required', 'string'],
+            'cashback_amount' => ['nullable', 'numeric', 'min:0.01'],
+            'branch_id' => ['nullable', 'integer'],
+            'note' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $pass = CustomerPass::where('merchant_id', $merchant->id)
+            ->where('serial_number', $data['serial_number'])
+            ->firstOrFail();
+
+        $branch = null;
+        $branchId = $data['branch_id'] ?? $staff->branch_id;
+        if ($branchId) {
+            $branch = Branch::where('merchant_id', $merchant->id)->find($branchId);
+        }
+
+        try {
+            $this->loyaltyEngine->redeemReward(
+                $pass,
+                branch: $branch,
+                staff: $staff,
+                cashbackAmount: isset($data['cashback_amount']) ? (float) $data['cashback_amount'] : null,
+                note: $data['note'] ?? null,
+            );
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        $pass->refresh()->load(['customer', 'program']);
+
+        return response()->json([
+            'message' => 'تم صرف المكافأة بنجاح!',
+            'pass' => [
+                'serial_number' => $pass->serial_number,
+                'stamps_balance' => $pass->stamps_balance,
+                'points_balance' => $pass->points_balance,
+                'cashback_balance' => (float) $pass->cashback_balance,
+                'tier_name' => $pass->tier_name,
+                'available_rewards' => $pass->available_rewards,
+                'balance_label' => $pass->balanceLabel(),
+            ],
+        ]);
+    }
+
+    private function authenticatedStaff(Request $request, Merchant $merchant): ?StaffMember
+    {
+        $staffId = $request->session()->get("cashier_staff_{$merchant->id}");
+        if (! $staffId) {
+            return null;
+        }
+
+        return StaffMember::where('merchant_id', $merchant->id)
+            ->where('is_active', true)
+            ->find($staffId);
+    }
+}
