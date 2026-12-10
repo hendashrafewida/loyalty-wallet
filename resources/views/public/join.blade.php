@@ -31,9 +31,9 @@
             @if($program->type === 'stamps')
                 <div class="flex flex-wrap items-center gap-1.5 mt-3 text-lg">
                     @for($i = 0; $i < $program->stamps_required; $i++)
-                        <span class="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center text-sm">
-                            {{ $i === 0 ? $program->stampEmoji() : '○' }}
-                        </span>
+                        <x-stamp-seal :filled="$i === 0" class="w-8">
+                            <span class="text-sm">{{ $i === 0 ? $program->stampEmoji() : '○' }}</span>
+                        </x-stamp-seal>
                     @endfor
                 </div>
             @elseif($program->type === 'cashback')

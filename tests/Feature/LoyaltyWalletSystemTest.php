@@ -169,6 +169,49 @@ class LoyaltyWalletSystemTest extends TestCase
         $this->assertArrayHasKey('pass.json', $manifestJson);
     }
 
+    public function test_google_wallet_class_uses_merchant_locations_for_geofence_notifications(): void
+    {
+        ['merchant' => $merchant] = $this->createMerchantWithProgram();
+        $pass = app(LoyaltyEngineService::class)->registerCustomerAndIssuePass($merchant, [
+            'name' => 'عميل Google',
+            'phone' => '01012345678',
+        ]);
+
+        $payload = app(GoogleWalletService::class)->buildClassPayload($pass);
+
+        $this->assertSame([
+            ['latitude' => 30.0444, 'longitude' => 31.2357],
+        ], $payload['merchantLocations']);
+        $this->assertArrayNotHasKey('locations', $payload);
+    }
+
+    public function test_adding_a_branch_refreshes_existing_google_wallet_geofences(): void
+    {
+        ['merchant' => $merchant, 'owner' => $owner] = $this->createMerchantWithProgram();
+        $googleWallet = $this->mock(GoogleWalletService::class);
+        $googleWallet->shouldReceive('refreshMerchantLocations')
+            ->once()
+            ->withArgs(fn (Merchant $refreshedMerchant): bool => $refreshedMerchant->is($merchant))
+            ->andReturn(['updated' => 1, 'failed' => 0, 'skipped' => false, 'reason' => null]);
+
+        $response = $this->actingAs($owner)->post(route('merchant.branches.store'), [
+            'name' => 'فرع المعادي',
+            'address' => 'المعادي، القاهرة',
+            'latitude' => 29.9792,
+            'longitude' => 31.1342,
+            'geofence_radius' => 100,
+            'relevant_text' => 'أهلاً بك في فرع المعادي!',
+        ]);
+
+        $response->assertRedirect()->assertSessionHas('success');
+        $this->assertDatabaseHas('branches', [
+            'merchant_id' => $merchant->id,
+            'name' => 'فرع المعادي',
+            'latitude' => 29.9792,
+            'longitude' => 31.1342,
+        ]);
+    }
+
     public function test_apple_wallet_web_service_v1_device_registration_and_updates(): void
     {
         ['merchant' => $merchant] = $this->createMerchantWithProgram();

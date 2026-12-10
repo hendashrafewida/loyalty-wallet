@@ -4,12 +4,21 @@ namespace App\Http\Controllers\Merchant;
 
 use App\Http\Controllers\Controller;
 use App\Models\Branch;
+use App\Models\CustomerPass;
+use App\Models\Merchant;
+use App\Services\Wallet\ApplePushService;
+use App\Services\Wallet\GoogleWalletService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 
 class BranchController extends Controller
 {
+    public function __construct(
+        private ApplePushService $applePush,
+        private GoogleWalletService $googleWallet,
+    ) {}
+
     public function index(Request $request): View
     {
         $merchant = $request->user()->merchant()->with(['plan', 'branches'])->firstOrFail();
@@ -40,7 +49,10 @@ class BranchController extends Controller
 
         $merchant->branches()->create($data);
 
-        return back()->with('success', 'تم إضافة الفرع وربطه بإحداثيات Geofencing بنجاح!');
+        return $this->branchChangeResponse(
+            'تم إضافة الفرع وربطه بتنبيهات الموقع.',
+            $this->refreshWalletLocations($merchant)
+        );
     }
 
     public function update(Request $request, Branch $branch): RedirectResponse
@@ -61,14 +73,72 @@ class BranchController extends Controller
         $data['is_active'] = $request->boolean('is_active', true);
         $branch->update($data);
 
-        return back()->with('success', 'تم تحديث بيانات الفرع بنجاح.');
+        return $this->branchChangeResponse(
+            'تم تحديث بيانات الفرع.',
+            $this->refreshWalletLocations($branch->merchant)
+        );
     }
 
     public function destroy(Request $request, Branch $branch): RedirectResponse
     {
         abort_unless($branch->merchant_id === $request->user()->merchant_id, 403);
+        $merchant = $branch->merchant;
         $branch->delete();
 
-        return back()->with('success', 'تم حذف الفرع.');
+        return $this->branchChangeResponse(
+            'تم حذف الفرع.',
+            $this->refreshWalletLocations($merchant)
+        );
+    }
+
+    /**
+     * @return array{apple_pending: int, apple_failed: int, google: array{updated: int, failed: int, skipped: bool, reason: ?string}}
+     */
+    private function refreshWalletLocations(Merchant $merchant): array
+    {
+        $applePasses = $merchant->passes()
+            ->whereHas('appleRegistrations')
+            ->with('appleRegistrations')
+            ->get();
+        $applePending = 0;
+        $appleFailed = 0;
+
+        if (! $merchant->hasAppleProductionCredentials()) {
+            $applePending = $applePasses->sum(fn (CustomerPass $pass): int => $pass->appleRegistrations->count());
+        } else {
+            foreach ($applePasses as $pass) {
+                $pass->touchUpdateTag();
+                $pass->save();
+
+                $expectedPushes = $pass->appleRegistrations->count();
+                $sentPushes = $this->applePush->sendPassUpdatePush($pass, 'تم تحديث مواقع الفروع.');
+                $appleFailed += max(0, $expectedPushes - $sentPushes);
+            }
+        }
+
+        return [
+            'apple_pending' => $applePending,
+            'apple_failed' => $appleFailed,
+            'google' => $this->googleWallet->refreshMerchantLocations($merchant),
+        ];
+    }
+
+    /**
+     * @param  array{apple_pending: int, apple_failed: int, google: array{updated: int, failed: int, skipped: bool, reason: ?string}}  $sync
+     */
+    private function branchChangeResponse(string $message, array $sync): RedirectResponse
+    {
+        $responseMessages = ['success' => $message];
+        $googleNeedsSetup = $sync['google']['reason'] === 'credentials_missing';
+        $syncFailed = $sync['apple_failed'] > 0
+            || $sync['google']['failed'] > 0
+            || $sync['apple_pending'] > 0
+            || $googleNeedsSetup;
+
+        if ($syncFailed) {
+            $responseMessages['warning'] = 'تم حفظ بيانات الفرع، لكن لم تكتمل مزامنة بعض بطاقات المحافظ. راجعي إعدادات شهادات Apple/Google وحالة الاتصال، ثم أعيدي المحاولة.';
+        }
+
+        return back()->with($responseMessages);
     }
 }

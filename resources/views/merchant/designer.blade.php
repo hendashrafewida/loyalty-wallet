@@ -64,14 +64,19 @@
             </div>
             <div>
                 <label class="block text-xs font-bold text-slate-600 mb-1">أيقونة الختم</label>
-                <select name="stamp_icon" x-model="stampIcon" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm">
-                    <option value="coffee">☕ كوب قهوة</option>
-                    <option value="burger">🍔 برجر</option>
-                    <option value="pizza">🍕 بيتزا</option>
-                    <option value="scissors">✂️ صالون</option>
-                    <option value="star">⭐ نجمة</option>
-                    <option value="gift">🎁 هدية</option>
-                </select>
+                <div class="flex items-center gap-2">
+                    <select name="stamp_icon" x-model="stampIcon" class="min-w-0 flex-1 rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm">
+                        <option value="coffee">كوب قهوة</option>
+                        <option value="burger">برجر</option>
+                        <option value="pizza">بيتزا</option>
+                        <option value="scissors">صالون</option>
+                        <option value="star">نجمة</option>
+                        <option value="gift">هدية</option>
+                    </select>
+                    <x-stamp-seal class="h-10 w-10">
+                        <span class="text-sm" x-text="emoji()"></span>
+                    </x-stamp-seal>
+                </div>
             </div>
         </div>
 
@@ -211,9 +216,10 @@
                             <div class="text-[11px] mb-2" :style="`color: ${labelColor}`" x-text="`الأختام (3 / ${stampsRequired})`"></div>
                             <div class="flex flex-wrap gap-1.5">
                                 <template x-for="i in Number(stampsRequired)" :key="i">
-                                    <span class="w-7 h-7 rounded-lg flex items-center justify-center text-sm"
-                                          :class="i <= 3 ? 'bg-white text-slate-900' : 'bg-white/15 opacity-50'"
-                                          x-text="i <= 3 ? emoji() : '○'"></span>
+                                    <x-stamp-seal dynamic class="w-7 h-7"
+                                                  x-bind:class="i <= 3 ? 'border border-amber-100/70 bg-linear-to-br from-amber-200 via-amber-400 to-yellow-500 text-amber-950 shadow-md shadow-black/15' : 'border border-white/15 bg-white/10 text-white/40'">
+                                        <span class="text-[11px]" x-text="i <= 3 ? emoji() : '○'"></span>
+                                    </x-stamp-seal>
                                 </template>
                             </div>
                         </div>

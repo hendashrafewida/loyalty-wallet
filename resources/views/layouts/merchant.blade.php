@@ -73,6 +73,12 @@
             </div>
         @endif
 
+        @if(session('warning'))
+            <div role="status" class="rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 text-sm font-bold">
+                ⚠ {{ session('warning') }}
+            </div>
+        @endif
+
         @if($errors->any())
             <div class="rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 text-sm space-y-1">
                 @foreach($errors->all() as $error)

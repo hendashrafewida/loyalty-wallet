@@ -54,9 +54,9 @@
                     </div>
                     <div class="grid {{ $program->stamps_required === 10 ? 'grid-cols-5' : 'grid-cols-6' }} gap-2">
                         @for($i = 1; $i <= $program->stamps_required; $i++)
-                            <div class="aspect-square rounded-xl flex items-center justify-center text-lg {{ $i <= $pass->stamps_balance ? 'bg-white text-slate-900 shadow-md scale-105' : 'bg-white/10 text-white/40 border border-white/15' }}">
-                                {{ $i <= $pass->stamps_balance ? $program->stampEmoji() : '○' }}
-                            </div>
+                            <x-stamp-seal :filled="$i <= $pass->stamps_balance" class="w-full">
+                                <span class="text-lg">{{ $i <= $pass->stamps_balance ? $program->stampEmoji() : '○' }}</span>
+                            </x-stamp-seal>
                         @endfor
                     </div>
                 @elseif($program->type === 'cashback')

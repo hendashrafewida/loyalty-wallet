@@ -2,8 +2,12 @@
 
 namespace App\Services\Wallet;
 
+use App\Models\Branch;
 use App\Models\CustomerPass;
+use App\Models\Merchant;
 use App\Models\NotificationLog;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -39,17 +43,8 @@ class GoogleWalletService
         $merchant = $pass->merchant;
         $program = $pass->program;
 
-        $locations = $merchant->branches
-            ->where('is_active', true)
-            ->map(fn ($b) => [
-                'latitude' => (float) $b->latitude,
-                'longitude' => (float) $b->longitude,
-            ])
-            ->values()
-            ->all();
-
         $logoUrl = $merchant->logo_path
-            ? url('/storage/' . $merchant->logo_path)
+            ? url('/storage/'.$merchant->logo_path)
             : url('/favicon.ico');
 
         return [
@@ -66,7 +61,7 @@ class GoogleWalletService
             ],
             'hexBackgroundColor' => $program->bg_color ?: '#1E1B4B',
             'reviewStatus' => 'UNDER_REVIEW',
-            'locations' => $locations,
+            'merchantLocations' => $this->merchantLocations($merchant->branches),
             'countryCode' => 'EG',
         ];
     }
@@ -80,7 +75,7 @@ class GoogleWalletService
 
         $pointsValue = match ($program->type) {
             'stamps' => "{$pass->stamps_balance} / {$program->stamps_required}",
-            'cashback' => number_format((float) $pass->cashback_balance, 2) . ' EGP',
+            'cashback' => number_format((float) $pass->cashback_balance, 2).' EGP',
             'membership' => "{$pass->tier_name} ({$pass->points_balance})",
             default => (string) $pass->points_balance,
         };
@@ -91,15 +86,6 @@ class GoogleWalletService
             'membership' => 'المستوى والنقاط',
             default => 'النقاط',
         };
-
-        $locations = $merchant->branches
-            ->where('is_active', true)
-            ->map(fn ($b) => [
-                'latitude' => (float) $b->latitude,
-                'longitude' => (float) $b->longitude,
-            ])
-            ->values()
-            ->all();
 
         $links = [
             [
@@ -140,7 +126,6 @@ class GoogleWalletService
                 'value' => $pass->serial_number,
                 'alternateText' => $pass->serial_number,
             ],
-            'locations' => $locations,
             'textModulesData' => array_values(array_filter([
                 [
                     'id' => 'reward_info',
@@ -157,6 +142,101 @@ class GoogleWalletService
                 'uris' => $links,
             ],
         ];
+    }
+
+    /**
+     * @return array{updated: int, failed: int, skipped: bool, reason: ?string}
+     */
+    public function refreshMerchantLocations(Merchant $merchant): array
+    {
+        $passes = $merchant->passes()
+            ->whereNotNull('google_object_id')
+            ->with(['merchant.branches', 'program'])
+            ->get()
+            ->unique(fn (CustomerPass $pass): string => $this->classId($pass))
+            ->values();
+
+        if ($passes->isEmpty()) {
+            return ['updated' => 0, 'failed' => 0, 'skipped' => true, 'reason' => null];
+        }
+
+        if (! $merchant->hasGoogleProductionCredentials()) {
+            return ['updated' => 0, 'failed' => 0, 'skipped' => true, 'reason' => 'credentials_missing'];
+        }
+
+        try {
+            $accessToken = $this->fetchGoogleAccessToken($merchant);
+        } catch (ConnectionException $exception) {
+            Log::warning('GoogleWalletService: unable to refresh merchant locations.', [
+                'merchant_id' => $merchant->id,
+                'exception' => $exception->getMessage(),
+            ]);
+
+            return ['updated' => 0, 'failed' => $passes->count(), 'skipped' => false, 'reason' => 'connection_failed'];
+        }
+
+        if (! $accessToken) {
+            Log::warning('GoogleWalletService: unable to authenticate while refreshing merchant locations.', [
+                'merchant_id' => $merchant->id,
+            ]);
+
+            return ['updated' => 0, 'failed' => $passes->count(), 'skipped' => false, 'reason' => 'authentication_failed'];
+        }
+
+        $updated = 0;
+        $failed = 0;
+
+        foreach ($passes as $pass) {
+            $classId = $this->classId($pass);
+
+            try {
+                $response = Http::withToken($accessToken)->patch(
+                    "https://walletobjects.googleapis.com/walletobjects/v1/loyaltyClass/{$classId}",
+                    ['merchantLocations' => $this->merchantLocations($pass->merchant->branches)]
+                );
+            } catch (ConnectionException $exception) {
+                Log::warning('GoogleWalletService: merchant location update request failed.', [
+                    'merchant_id' => $merchant->id,
+                    'class_id' => $classId,
+                    'exception' => $exception->getMessage(),
+                ]);
+                $failed++;
+
+                continue;
+            }
+
+            if ($response->successful()) {
+                $updated++;
+
+                continue;
+            }
+
+            Log::warning('GoogleWalletService: merchant location update was rejected.', [
+                'merchant_id' => $merchant->id,
+                'class_id' => $classId,
+                'status' => $response->status(),
+                'response' => $response->body(),
+            ]);
+            $failed++;
+        }
+
+        return ['updated' => $updated, 'failed' => $failed, 'skipped' => false, 'reason' => null];
+    }
+
+    /**
+     * @return array<int, array{latitude: float, longitude: float}>
+     */
+    private function merchantLocations(Collection $branches): array
+    {
+        return $branches
+            ->where('is_active', true)
+            ->take(10)
+            ->map(fn (Branch $branch): array => [
+                'latitude' => (float) $branch->latitude,
+                'longitude' => (float) $branch->longitude,
+            ])
+            ->values()
+            ->all();
     }
 
     /**
@@ -295,7 +375,7 @@ class GoogleWalletService
             'message' => [
                 'header' => $header,
                 'body' => $body,
-                'id' => 'msg_' . now()->timestamp,
+                'id' => 'msg_'.now()->timestamp,
                 'messageType' => 'TEXT_AND_NOTIFY',
             ],
         ]);
@@ -313,14 +393,14 @@ class GoogleWalletService
             'title' => $header,
             'message' => $body,
             'status' => $res->successful() ? 'sent' : 'failed',
-            'response_payload' => "HTTP {$res->status()} " . $res->body(),
+            'response_payload' => "HTTP {$res->status()} ".$res->body(),
             'sent_at' => now(),
         ]);
 
         return $res->successful();
     }
 
-    private function fetchGoogleAccessToken($merchant): ?string
+    private function fetchGoogleAccessToken(Merchant $merchant): ?string
     {
         $saPath = $merchant->google_service_account_path ?: config('wallet.google.service_account_path');
         if (! is_file($saPath)) {
@@ -349,7 +429,7 @@ class GoogleWalletService
             return null;
         }
 
-        $jwt = "{$header}.{$claims}." . $this->base64UrlEncode($rawSig);
+        $jwt = "{$header}.{$claims}.".$this->base64UrlEncode($rawSig);
         $response = Http::asForm()->post('https://oauth2.googleapis.com/token', [
             'grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer',
             'assertion' => $jwt,
