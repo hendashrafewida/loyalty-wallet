@@ -10,6 +10,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Log;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class AppleWalletWebServiceController extends Controller
 {
@@ -139,17 +140,22 @@ class AppleWalletWebServiceController extends Controller
         Request $request,
         string $passTypeIdentifier,
         string $serialNumber
-    ): Response|\Symfony\Component\HttpFoundation\BinaryFileResponse {
+    ): Response|BinaryFileResponse {
         $pass = $this->authorizePass($request, $serialNumber);
         if (! $pass) {
             return response('', 401);
+        }
+
+        $pass->loadMissing('merchant');
+        if (! $pass->merchant->hasAppleProductionCredentials()) {
+            return response('Apple Wallet signing is not configured.', 503);
         }
 
         $pkpassPath = $this->appleWallet->createPkpassFile($pass);
 
         return response()->download($pkpassPath, "{$pass->serial_number}.pkpass", [
             'Content-Type' => 'application/vnd.apple.pkpass',
-            'Last-Modified' => gmdate('D, d M Y H:i:s', $pass->updated_at?->timestamp ?? time()) . ' GMT',
+            'Last-Modified' => gmdate('D, d M Y H:i:s', $pass->updated_at?->timestamp ?? time()).' GMT',
         ]);
     }
 

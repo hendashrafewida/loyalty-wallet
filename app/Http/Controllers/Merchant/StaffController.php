@@ -35,10 +35,18 @@ class StaffController extends Controller
 
         $data = $request->validate([
             'name' => ['required', 'string', 'max:100'],
+            'username' => ['required', 'string', 'min:4', 'max:100', 'alpha_dash', 'not_regex:/\s/'],
+            'password' => ['required', 'string', 'min:8', 'max:100', 'confirmed'],
             'pin' => ['required', 'string', 'min:4', 'max:10'],
             'branch_id' => ['nullable', 'integer'],
             'role' => ['required', 'in:cashier,supervisor'],
         ]);
+
+        abort_if(
+            $merchant->staffMembers()->where('username', $data['username'])->exists(),
+            422,
+            'اسم المستخدم مستخدم بالفعل لهذا المكان.'
+        );
 
         $branchId = $data['branch_id']
             ? $merchant->branches()->where('id', $data['branch_id'])->value('id')
@@ -46,6 +54,8 @@ class StaffController extends Controller
 
         $merchant->staffMembers()->create([
             'name' => $data['name'],
+            'username' => $data['username'],
+            'password_hash' => Hash::make($data['password']),
             'pin_hash' => Hash::make($data['pin']),
             'branch_id' => $branchId,
             'role' => $data['role'],

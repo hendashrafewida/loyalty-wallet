@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\Merchant;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -21,6 +22,18 @@ class EnsureRole
 
         if ($user->isMerchant() && $user->merchant) {
             $user->merchant->enforceExpiredSubscription();
+        }
+
+        $routeMerchant = $request->route('merchant');
+        if ($routeMerchant instanceof Merchant
+            && $user->isMerchant()
+            && $user->merchant_id !== $routeMerchant->id) {
+            abort(404);
+        }
+        if (is_string($routeMerchant)
+            && $user->isMerchant()
+            && $user->merchant?->slug !== $routeMerchant) {
+            abort(404);
         }
 
         if ($user->isMerchant() && (! $user->merchant || ! $user->merchant->is_active)) {

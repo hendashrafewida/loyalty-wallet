@@ -37,7 +37,6 @@ class WalletCardController extends Controller
             ? 'ios'
             : (str_contains($ua, 'android') ? 'android' : 'other');
 
-        $googleSave = $this->googleWallet->buildSaveLink($pass);
         $applePayload = $this->appleWallet->buildPassPayload($pass);
 
         return view('public.card', [
@@ -49,19 +48,20 @@ class WalletCardController extends Controller
             'deviceHint' => $deviceHint,
             'qrSvg' => $this->qrCode->svg(route('public.card.show', $pass->public_token), 6),
             'referralUrl' => url("/join/{$pass->merchant->slug}?ref={$pass->customer->referral_code}"),
-            'googleSave' => $googleSave,
             'applePayload' => $applePayload,
         ]);
     }
 
-    public function downloadApplePass(string $serial): BinaryFileResponse
+    public function downloadApplePass(string $serial): BinaryFileResponse|RedirectResponse
     {
         $pass = CustomerPass::with(['merchant.branches', 'program', 'customer'])
             ->where('public_token', $serial)
             ->firstOrFail();
 
-        if (! $pass->wallet_platform) {
-            $pass->update(['wallet_platform' => 'apple']);
+        if (! $pass->merchant->hasAppleProductionCredentials()) {
+            return redirect()
+                ->route('public.card.show', $pass->public_token)
+                ->with('wallet_setup_error', 'Apple Wallet غير مفعّلة لهذا المتجر بعد. يلزم إعداد شهادة Pass Type وملف WWDR صالحين.');
         }
 
         $pkpassPath = $this->appleWallet->createPkpassFile($pass);
@@ -72,11 +72,17 @@ class WalletCardController extends Controller
         ]);
     }
 
-    public function saveToGoogleWallet(string $serial): RedirectResponse|View
+    public function saveToGoogleWallet(string $serial): RedirectResponse
     {
         $pass = CustomerPass::with(['merchant.branches', 'program', 'customer'])
             ->where('public_token', $serial)
             ->firstOrFail();
+
+        if (! $pass->merchant->hasGoogleProductionCredentials()) {
+            return redirect()
+                ->route('public.card.show', $pass->public_token)
+                ->with('wallet_setup_error', 'Google Wallet غير مفعّلة لهذا المتجر بعد. يلزم إعداد Issuer ID وحساب خدمة Google Wallet في وضع Production.');
+        }
 
         $googleSave = $this->googleWallet->buildSaveLink($pass);
 
@@ -85,17 +91,7 @@ class WalletCardController extends Controller
             'google_object_id' => $googleSave['object_id'],
         ]);
 
-        if ($googleSave['mode'] === 'production') {
-            return redirect()->away($googleSave['save_url']);
-        }
-
-        return view('public.google-sandbox', [
-            'pass' => $pass,
-            'merchant' => $pass->merchant,
-            'googleSave' => $googleSave,
-            'classPayload' => $this->googleWallet->buildClassPayload($pass),
-            'objectPayload' => $this->googleWallet->buildObjectPayload($pass),
-        ]);
+        return redirect()->away($googleSave['save_url']);
     }
 
     public function webManifest(string $serial): JsonResponse

@@ -29,7 +29,7 @@ class LoyaltyEngineService
             $phone = $this->normalizePhone((string) $data['phone']);
 
             $customer = Customer::where('merchant_id', $merchant->id)
-                ->where('phone', $phone)
+                ->whereIn('phone', $this->phoneVariants((string) $data['phone']))
                 ->first();
 
             if (! $customer) {
@@ -378,8 +378,40 @@ class LoyaltyEngineService
 
     public function normalizePhone(string $phone): string
     {
-        $digits = preg_replace('/[^\d+]/', '', trim($phone));
+        $phone = str_replace(
+            ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'],
+            ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'],
+            trim($phone)
+        );
+        $digits = preg_replace('/\D/', '', $phone) ?: '';
+
+        if (str_starts_with($digits, '0020')) {
+            $digits = '20'.substr($digits, 4);
+        } elseif (str_starts_with($digits, '20')) {
+            // Already in international Egyptian format.
+        } elseif (str_starts_with($digits, '0') && strlen($digits) >= 10) {
+            $digits = '20'.substr($digits, 1);
+        }
 
         return $digits ?: trim($phone);
+    }
+
+    public function phoneVariants(string $phone): array
+    {
+        $normalized = $this->normalizePhone($phone);
+        $variants = [$normalized];
+
+        if (str_starts_with($normalized, '20') && strlen($normalized) > 2) {
+            $variants[] = '0'.substr($normalized, 2);
+        } elseif (str_starts_with($normalized, '0')) {
+            $variants[] = '20'.substr($normalized, 1);
+        }
+
+        $digitsOnly = preg_replace('/\D/', '', $phone) ?: '';
+        if ($digitsOnly !== '') {
+            $variants[] = $digitsOnly;
+        }
+
+        return array_values(array_unique($variants));
     }
 }

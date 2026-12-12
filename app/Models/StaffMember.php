@@ -13,6 +13,8 @@ class StaffMember extends Model
         'merchant_id',
         'branch_id',
         'name',
+        'username',
+        'password_hash',
         'pin_hash',
         'role',
         'is_active',
@@ -20,6 +22,7 @@ class StaffMember extends Model
     ];
 
     protected $hidden = [
+        'password_hash',
         'pin_hash',
     ];
 
@@ -49,5 +52,10 @@ class StaffMember extends Model
     public function verifyPin(string $pin): bool
     {
         return Hash::check($pin, $this->pin_hash);
+    }
+
+    public function verifyPassword(string $password): bool
+    {
+        return $this->password_hash !== null && Hash::check($password, $this->password_hash);
     }
 }

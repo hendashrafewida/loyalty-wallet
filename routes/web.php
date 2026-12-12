@@ -40,8 +40,14 @@ Route::middleware('guest')->group(function () {
     Route::post('/login', [AuthController::class, 'login'])->name('login.post');
     Route::get('/register', [AuthController::class, 'showRegister'])->name('register');
     Route::post('/register', [AuthController::class, 'register'])->name('register.post');
+    Route::get('/{merchant:slug}/login', [AuthController::class, 'showMerchantLogin'])->name('merchant.login');
+    Route::post('/{merchant:slug}/login', [AuthController::class, 'merchantLogin'])->name('merchant.login.post');
 });
 Route::post('/logout', [AuthController::class, 'logout'])->middleware('auth')->name('logout');
+
+Route::get('/{merchant:slug}/dashboard', [MerchantDashboardController::class, 'index'])
+    ->middleware(['auth', 'role:merchant_owner,merchant_manager'])
+    ->name('tenant.dashboard');
 
 // Public Customer QR Onboarding & Wallet Card Delivery (No App Needed)
 Route::get('/join/{merchant:slug}', [OnboardingController::class, 'show'])->name('public.join');

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Merchant;
 use App\Http\Controllers\Controller;
 use App\Models\Customer;
 use App\Models\CustomerPass;
+use App\Models\Merchant;
 use App\Models\NotificationLog;
 use App\Models\PassTransaction;
 use App\Services\Wallet\QrCodeService;
@@ -15,9 +16,16 @@ class MerchantDashboardController extends Controller
 {
     public function __construct(private QrCodeService $qrCode) {}
 
-    public function index(Request $request): View
+    public function index(Request $request, ?Merchant $merchantRoute = null): View
     {
         $merchant = $request->user()->merchant()->with(['plan', 'activeProgram', 'branches'])->firstOrFail();
+        $routeMerchant = $merchantRoute ?? $request->route('merchant');
+        abort_unless(
+            $routeMerchant === null
+            || ($routeMerchant instanceof Merchant && $routeMerchant->id === $merchant->id)
+            || (is_string($routeMerchant) && $routeMerchant === $merchant->slug),
+            404
+        );
 
         $totalCustomers = Customer::where('merchant_id', $merchant->id)->count();
         $returningCustomers = Customer::where('merchant_id', $merchant->id)->where('total_visits', '>=', 2)->count();
