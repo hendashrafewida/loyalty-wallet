@@ -45,6 +45,13 @@
             @endif
             <form method="POST" action="{{ route('cashier.pin', $merchant->slug) }}" class="space-y-4">
                 @csrf
+                @if($requiresStaffCredentials)
+                    <input type="text" name="username" required autocomplete="username" maxlength="100" dir="ltr" placeholder="اسم المستخدم"
+                           value="{{ old('username') }}"
+                           class="w-full rounded-xl bg-slate-800 border border-slate-700 px-4 py-3 text-sm text-white">
+                    <input type="password" name="password" required autocomplete="current-password" maxlength="100" dir="ltr" placeholder="كلمة المرور"
+                           class="w-full rounded-xl bg-slate-800 border border-slate-700 px-4 py-3 text-sm text-white">
+                @endif
                 <input type="password" name="pin" required autofocus maxlength="10" dir="ltr" placeholder="••••"
                        class="w-full text-center tracking-[0.6em] text-2xl font-black rounded-2xl bg-slate-800 border border-slate-700 py-4 text-white">
                 <button type="submit" class="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-extrabold text-sm">
@@ -108,11 +115,17 @@
                     @if($branches->isNotEmpty())
                         <div>
                             <label class="block text-xs font-bold text-slate-400 mb-1">الفرع</label>
+                            @if($staff->branch_id)
+                                <div class="w-full rounded-xl bg-slate-800 border border-slate-700 px-3.5 py-2.5 text-sm text-emerald-300">
+                                    {{ $branches->first()?->name ?? 'الفرع الحالي' }}
+                                </div>
+                            @else
                             <select x-model="branchId" class="w-full rounded-xl bg-slate-800 border border-slate-700 px-3.5 py-2.5 text-sm">
                                 @foreach($branches as $b)
                                     <option value="{{ $b->id }}">{{ $b->name }}</option>
                                 @endforeach
                             </select>
+                            @endif
                         </div>
                     @endif
 

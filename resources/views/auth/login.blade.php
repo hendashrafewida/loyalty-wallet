@@ -5,6 +5,13 @@
 
 @section('content')
 <div class="w-full max-w-md rounded-3xl bg-slate-900 border border-slate-800 p-7 shadow-2xl space-y-6">
+    @isset($merchant)
+        <div class="rounded-2xl border border-indigo-400/30 bg-indigo-500/10 p-4 text-center">
+            <p class="text-[11px] text-indigo-300">رابط الدخول الخاص بـ</p>
+            <h2 class="mt-1 font-black text-lg">{{ $merchant->name }}</h2>
+            <p class="mt-1 text-[10px] text-slate-400" dir="ltr">{{ url('/'.$merchant->slug.'/login') }}</p>
+        </div>
+    @endisset
     <div class="text-center space-y-1">
         <a href="{{ route('home') }}" class="inline-flex w-12 h-12 rounded-2xl bg-indigo-600 items-center justify-center font-black text-xl mb-2">W</a>
         <h1 class="text-2xl font-black">تسجيل الدخول</h1>
@@ -17,7 +24,13 @@
         </div>
     @endif
 
-    <form method="POST" action="{{ route('login.post') }}" class="space-y-4">
+    @if(session('success'))
+        <div class="rounded-xl bg-emerald-500/15 border border-emerald-500/30 p-3 text-xs text-emerald-200">
+            {{ session('success') }}
+        </div>
+    @endif
+
+    <form method="POST" action="{{ $loginAction ?? route('login.post') }}" class="space-y-4">
         @csrf
         <div>
             <label class="block text-xs font-bold text-slate-300 mb-1.5">البريد الإلكتروني</label>

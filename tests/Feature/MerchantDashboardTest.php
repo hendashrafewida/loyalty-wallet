@@ -15,6 +15,57 @@ class MerchantDashboardTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_tenant_login_uses_the_merchant_slug_and_rejects_another_tenant_owner(): void
+    {
+        $plan = Plan::create(['name' => 'Tenant Plan', 'slug' => 'tenant-plan']);
+        $arabica = Merchant::create([
+            'plan_id' => $plan->id,
+            'name' => 'كافيه أرابيكا',
+            'slug' => 'arabica',
+            'is_active' => true,
+            'subscription_status' => 'active',
+            'subscription_renews_at' => now()->addMonth(),
+        ]);
+        $burger = Merchant::create([
+            'plan_id' => $plan->id,
+            'name' => 'برجر ستيشن',
+            'slug' => 'burger-station',
+            'is_active' => true,
+            'subscription_status' => 'active',
+            'subscription_renews_at' => now()->addMonth(),
+        ]);
+        $arabicaOwner = User::create([
+            'name' => 'مالك أرابيكا',
+            'email' => 'arabica-owner@example.test',
+            'password' => 'secret123',
+            'role' => 'merchant_owner',
+            'merchant_id' => $arabica->id,
+        ]);
+        $burgerOwner = User::create([
+            'name' => 'مالك البرجر',
+            'email' => 'burger-owner@example.test',
+            'password' => 'secret123',
+            'role' => 'merchant_owner',
+            'merchant_id' => $burger->id,
+        ]);
+
+        $this->get(route('merchant.login', $arabica->slug))
+            ->assertOk()
+            ->assertSee('كافيه أرابيكا');
+
+        $this->post(route('merchant.login.post', $arabica->slug), [
+            'email' => $burgerOwner->email,
+            'password' => 'secret123',
+        ])->assertSessionHasErrors('email');
+
+        $this->post(route('merchant.login.post', $arabica->slug), [
+            'email' => $arabicaOwner->email,
+            'password' => 'secret123',
+        ])->assertRedirect(route('tenant.dashboard', $arabica->slug));
+
+        $this->get(route('tenant.dashboard', $burger->slug))->assertNotFound();
+    }
+
     public function test_registration_starts_a_free_trial_and_ignores_submitted_paid_plan(): void
     {
         Plan::create([
@@ -54,8 +105,8 @@ class MerchantDashboardTest extends TestCase
             'password_confirmation' => 'secret123',
         ]);
 
-        $response->assertRedirect(route('merchant.dashboard'));
         $merchant = Merchant::where('email', 'trial@example.test')->firstOrFail();
+        $response->assertRedirect(route('merchant.login', $merchant->slug));
         $this->assertSame('trial', $merchant->subscription_status);
         $this->assertSame(Plan::where('slug', 'starter-test')->value('id'), $merchant->plan_id);
         $this->assertTrue($merchant->trial_ends_at->isSameDay(now()->addDays(14)));
@@ -85,7 +136,13 @@ class MerchantDashboardTest extends TestCase
             'password_confirmation' => 'secret123',
         ]);
 
-        $res->assertRedirect(route('merchant.dashboard'));
+        $merchant = Merchant::where('email', 'moka@test.com')->firstOrFail();
+        $res->assertRedirect(route('merchant.login', $merchant->slug));
+
+        $this->post(route('merchant.login.post', $merchant->slug), [
+            'email' => 'moka@test.com',
+            'password' => 'secret123',
+        ])->assertRedirect(route('tenant.dashboard', $merchant->slug));
 
         $this->get(route('merchant.dashboard'))->assertOk()->assertSee('موكا كافيه');
         $this->get(route('merchant.standee'))->assertOk()->assertSee('موكا كافيه');

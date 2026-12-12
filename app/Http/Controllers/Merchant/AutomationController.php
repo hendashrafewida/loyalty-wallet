@@ -129,7 +129,7 @@ class AutomationController extends Controller
         abort_unless($automation->merchant_id === $request->user()->merchant_id, 403);
         $count = $this->automationService->runAutomation($automation, now(), force: true);
 
-        return back()->with('success', "تم تشغيل القاعدة وإرسال {$count} إشعار محفظة فوراً!");
+        return back()->with('success', "تم تشغيل القاعدة ومعالجة {$count} بطاقة. راجعي سجل الإشعارات لمعرفة حالة كل محفظة.");
     }
 
     public function broadcast(Request $request): RedirectResponse
@@ -145,11 +145,21 @@ class AutomationController extends Controller
             ->where('status', 'active')
             ->get();
 
+        $delivered = ['apple' => 0, 'google' => 0];
         foreach ($passes as $pass) {
-            $this->broadcaster->notifyPass($pass, $data['title'], $data['message']);
+            $results = $this->broadcaster->notifyPass($pass, $data['title'], $data['message']);
+            $delivered['apple'] += $results['apple'];
+            $delivered['google'] += (int) $results['google'];
         }
 
-        return back()->with('success', "تم إرسال الإشعار الفوري إلى {$passes->count()} كارت على Apple و Google Wallet!");
+        if ($delivered['apple'] === 0 && $delivered['google'] === 0) {
+            return back()->with('warning', 'لم يصل أي إشعار إلى Apple أو Google Wallet. تأكدي من تفعيل Production، وصحة الشهادات، وأن العميل أضاف الكارت إلى محفظته.');
+        }
+
+        return back()->with(
+            'success',
+            "تم الإرسال فعلياً إلى {$delivered['apple']} جهاز Apple و {$delivered['google']} بطاقة Google Wallet."
+        );
     }
 
     public function destroy(Request $request, Automation $automation): RedirectResponse

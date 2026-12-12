@@ -118,18 +118,36 @@
     <div class="rounded-3xl bg-slate-900 border border-slate-800 p-5 space-y-3">
         <h2 class="text-sm font-extrabold text-slate-200">أضف الكارت لمحفظة موبايلك (بدون تطبيق)</h2>
 
-        <div class="grid grid-cols-1 gap-2.5">
-            <a href="{{ route('public.card.apple', $pass->public_token) }}"
-               class="flex items-center justify-center gap-3 rounded-xl px-4 py-3.5 font-extrabold text-sm transition {{ $deviceHint === 'ios' ? 'bg-white text-slate-950 ring-2 ring-indigo-400' : 'bg-black text-white border border-slate-700 hover:bg-slate-800' }}">
-                <span class="text-lg"></span>
-                <span>Add to Apple Wallet (تحميل ملف .pkpass)</span>
-            </a>
+        @if(session('wallet_setup_error'))
+            <p role="alert" class="rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-xs leading-relaxed text-amber-200">
+                {{ session('wallet_setup_error') }}
+            </p>
+        @endif
 
-            <a href="{{ route('public.card.google', $pass->public_token) }}"
-               class="flex items-center justify-center gap-3 rounded-xl px-4 py-3.5 font-extrabold text-sm transition {{ $deviceHint === 'android' ? 'bg-indigo-600 text-white ring-2 ring-emerald-400' : 'bg-slate-800 text-white hover:bg-slate-700' }}">
-                <span class="text-lg">G</span>
-                <span>Add to Google Wallet</span>
-            </a>
+        <div class="grid grid-cols-1 gap-2.5">
+            @if($merchant->hasAppleProductionCredentials())
+                <a href="{{ route('public.card.apple', $pass->public_token) }}"
+                   class="flex items-center justify-center gap-3 rounded-xl px-4 py-3.5 font-extrabold text-sm transition {{ $deviceHint === 'ios' ? 'bg-white text-slate-950 ring-2 ring-indigo-400' : 'bg-black text-white border border-slate-700 hover:bg-slate-800' }}">
+                    <span class="text-lg"></span>
+                    <span>Add to Apple Wallet</span>
+                </a>
+            @else
+                <div class="rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs leading-relaxed text-slate-300">
+                    Apple Wallet غير مفعّلة بعد. يلزم إعداد شهادة Apple Pass Type وملف WWDR صالحين.
+                </div>
+            @endif
+
+            @if($merchant->hasGoogleProductionCredentials())
+                <a href="{{ route('public.card.google', $pass->public_token) }}"
+                   class="flex items-center justify-center gap-3 rounded-xl px-4 py-3.5 font-extrabold text-sm transition {{ $deviceHint === 'android' ? 'bg-indigo-600 text-white ring-2 ring-emerald-400' : 'bg-slate-800 text-white hover:bg-slate-700' }}">
+                    <span class="text-lg">G</span>
+                    <span>Add to Google Wallet</span>
+                </a>
+            @else
+                <div class="rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs leading-relaxed text-slate-300">
+                    Google Wallet غير مفعّلة بعد. يلزم Issuer ID وحساب خدمة Google Wallet صالح، مع تفعيل وضع Production.
+                </div>
+            @endif
         </div>
 
         <p class="text-[11px] text-slate-400 leading-relaxed">
@@ -139,7 +157,7 @@
         @if($merchant->wallet_mode === 'sandbox')
             <div class="pt-2 border-t border-slate-800">
                 <button @click="showDebug = !showDebug" class="text-[11px] text-amber-400 hover:underline">
-                    وضع التجربة (Sandbox): معاينة هيكل pass.json و Google JWT
+                    وضع التجربة (Sandbox): معاينة مواقع Apple فقط
                 </button>
                 <div x-show="showDebug" x-cloak class="mt-2 space-y-2 text-[10px] font-mono bg-slate-950 p-3 rounded-xl overflow-x-auto text-slate-300" dir="ltr">
                     <div class="text-emerald-400 font-bold">Apple Wallet locations ({{ count($applePayload['locations']) }}):</div>

@@ -13,12 +13,12 @@ use App\Models\StaffMember;
 use App\Models\User;
 use App\Services\Loyalty\AutomationService;
 use App\Services\Loyalty\LoyaltyEngineService;
+use App\Services\Wallet\ApplePushService;
 use App\Services\Wallet\AppleWalletService;
 use App\Services\Wallet\GoogleWalletService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
 use Tests\TestCase;
-use ZipArchive;
 
 class LoyaltyWalletSystemTest extends TestCase
 {
@@ -113,10 +113,42 @@ class LoyaltyWalletSystemTest extends TestCase
         $cardRes->assertSee('أحمد عادل');
         $this->assertSame(64, strlen($pass->public_token));
         $cardRes->assertSee($pass->public_token);
-        $cardRes->assertSee('Add to Apple Wallet');
-        $cardRes->assertSee('Add to Google Wallet');
+        $cardRes->assertSee('Apple Wallet غير مفعّلة بعد');
+        $cardRes->assertSee('Google Wallet غير مفعّلة بعد');
         $cardRes->assertSee('السماح بتنبيه الموقع');
         $cardRes->assertSee('تجربة إشعار الآن');
+    }
+
+    public function test_qr_registration_gives_each_phone_a_distinct_card_and_reuses_the_same_card(): void
+    {
+        ['merchant' => $merchant] = $this->createMerchantWithProgram();
+        $engine = app(LoyaltyEngineService::class);
+
+        $firstPass = $engine->registerCustomerAndIssuePass($merchant, [
+            'name' => 'العميل الأول',
+            'phone' => '01012345678',
+        ]);
+        $secondPass = $engine->registerCustomerAndIssuePass($merchant, [
+            'name' => 'العميل الثاني',
+            'phone' => '01012345679',
+        ]);
+
+        $this->assertNotSame($firstPass->public_token, $secondPass->public_token);
+        $this->assertSame(
+            $firstPass->id,
+            $engine->registerCustomerAndIssuePass($merchant, [
+                'name' => 'العميل الأول',
+                'phone' => '+20 10 1234 5678',
+            ])->id
+        );
+        $this->assertDatabaseCount('customer_passes', 2);
+
+        $this->get(route('public.card.show', $firstPass->public_token))
+            ->assertOk()
+            ->assertSee('العميل الأول');
+        $this->get(route('public.card.show', $secondPass->public_token))
+            ->assertOk()
+            ->assertSee('العميل الثاني');
     }
 
     public function test_registering_an_existing_customer_returns_the_existing_card(): void
@@ -134,11 +166,13 @@ class LoyaltyWalletSystemTest extends TestCase
 
         $this->assertDatabaseCount('customer_passes', 1);
         $this->get(route('public.card.show', $firstPass->serial_number))
+            ->assertNotFound();
+        $this->get(route('public.card.show', $firstPass->public_token))
             ->assertOk()
             ->assertSee($firstPass->public_token);
     }
 
-    public function test_apple_pkpass_archive_contains_geofence_locations_and_web_service(): void
+    public function test_apple_wallet_download_requires_production_signing_credentials(): void
     {
         ['merchant' => $merchant] = $this->createMerchantWithProgram();
         $engine = app(LoyaltyEngineService::class);
@@ -148,25 +182,16 @@ class LoyaltyWalletSystemTest extends TestCase
         ]);
 
         $response = $this->get(route('public.card.apple', $pass->public_token));
-        $response->assertOk();
-        $this->assertStringContainsString('application/vnd.apple.pkpass', (string) $response->headers->get('Content-Type'));
+        $response->assertRedirect(route('public.card.show', $pass->public_token))
+            ->assertSessionHas('wallet_setup_error');
 
-        $pkpassPath = app(AppleWalletService::class)->createPkpassFile($pass);
-        $zip = new ZipArchive;
-        $this->assertTrue($zip->open($pkpassPath) === true);
+        $this->assertNull($pass->fresh()->wallet_platform);
 
-        $passJson = json_decode((string) $zip->getFromName('pass.json'), true);
-        $manifestJson = json_decode((string) $zip->getFromName('manifest.json'), true);
-        $this->assertNotFalse($zip->getFromName('signature'));
-        $this->assertNotFalse($zip->getFromName('icon.png'));
-        $this->assertNotFalse($zip->getFromName('logo.png'));
-        $zip->close();
-
-        $this->assertSame($pass->serial_number, $passJson['serialNumber']);
-        $this->assertSame($pass->authentication_token, $passJson['authenticationToken']);
-        $this->assertCount(1, $passJson['locations']);
-        $this->assertSame('أنت قريب من كافيه الاختبار!', $passJson['locations'][0]['relevantText']);
-        $this->assertArrayHasKey('pass.json', $manifestJson);
+        $passPayload = app(AppleWalletService::class)->buildPassPayload($pass);
+        $this->assertSame($pass->serial_number, $passPayload['serialNumber']);
+        $this->assertSame($pass->authentication_token, $passPayload['authenticationToken']);
+        $this->assertCount(1, $passPayload['locations']);
+        $this->assertSame('أنت قريب من كافيه الاختبار!', $passPayload['locations'][0]['relevantText']);
     }
 
     public function test_google_wallet_class_uses_merchant_locations_for_geofence_notifications(): void
@@ -239,11 +264,18 @@ class LoyaltyWalletSystemTest extends TestCase
             ->assertOk()
             ->assertJsonPath('serialNumbers.0', $pass->serial_number);
 
-        // Fetch latest pass binary
+        // Sandbox credentials must not return an invalid, unsigned pass archive.
         $this->withHeaders([
             'Authorization' => "ApplePass {$pass->authentication_token}",
         ])->get("/api/apple-wallet/v1/passes/{$passTypeId}/{$pass->serial_number}")
-            ->assertOk();
+            ->assertStatus(503);
+
+        $this->assertSame(0, app(ApplePushService::class)->sendPassUpdatePush($pass->fresh(), 'تم تحديث رصيدك.'));
+        $this->assertDatabaseHas('notification_logs', [
+            'customer_pass_id' => $pass->id,
+            'channel' => 'apple_apns',
+            'status' => 'sandbox',
+        ]);
 
         // Unregister -> 200
         $this->withHeaders([
@@ -261,23 +293,81 @@ class LoyaltyWalletSystemTest extends TestCase
         ]);
 
         $this->get(route('public.card.google', $pass->public_token))
-            ->assertOk()
-            ->assertSee('Google Wallet Sandbox Preview');
+            ->assertRedirect(route('public.card.show', $pass->public_token))
+            ->assertSessionHas('wallet_setup_error');
 
         $googleService = app(GoogleWalletService::class);
         $pass->refresh();
+        $this->assertNull($pass->google_object_id);
 
-        $this->assertTrue($googleService->sendNotification($pass, $merchant->name, 'عرض 1'));
-        $this->assertTrue($googleService->sendNotification($pass, $merchant->name, 'عرض 2'));
-        $this->assertTrue($googleService->sendNotification($pass, $merchant->name, 'عرض 3'));
-        // 4th message within 24h must be blocked by rate limiter
-        $this->assertFalse($googleService->sendNotification($pass, $merchant->name, 'عرض 4'));
+        $this->assertFalse($googleService->sendNotification($pass, $merchant->name, 'عرض تجريبي'));
+        $this->assertSame(0, $pass->fresh()->google_daily_push_count);
+        $this->assertDatabaseHas('notification_logs', [
+            'customer_pass_id' => $pass->id,
+            'channel' => 'google_wallet',
+            'status' => 'sandbox',
+        ]);
+
+        $pass->update([
+            'google_daily_push_count' => config('wallet.google.daily_notify_limit'),
+            'google_daily_push_date' => now()->toDateString(),
+        ]);
+        $this->assertFalse($googleService->sendNotification($pass->fresh(), $merchant->name, 'عرض 4'));
 
         $this->assertDatabaseHas('notification_logs', [
             'customer_pass_id' => $pass->id,
             'channel' => 'google_wallet',
             'status' => 'rate_limited',
         ]);
+    }
+
+    public function test_sandbox_broadcast_does_not_claim_wallet_delivery(): void
+    {
+        ['merchant' => $merchant, 'owner' => $owner] = $this->createMerchantWithProgram();
+        $pass = app(LoyaltyEngineService::class)->registerCustomerAndIssuePass($merchant, [
+            'name' => 'عميل تجريبي',
+            'phone' => '01511112224',
+        ]);
+
+        $this->actingAs($owner)
+            ->post(route('merchant.broadcast'), [
+                'title' => 'عرض جديد',
+                'message' => 'خصم خاص اليوم',
+            ])
+            ->assertRedirect()
+            ->assertSessionHas('warning');
+
+        $this->assertDatabaseHas('notification_logs', [
+            'customer_pass_id' => $pass->id,
+            'channel' => 'web_card',
+            'message' => 'خصم خاص اليوم',
+            'status' => 'sent',
+        ]);
+    }
+
+    public function test_cashier_requires_username_password_and_pin(): void
+    {
+        ['merchant' => $merchant, 'staff' => $staff] = $this->createMerchantWithProgram('stamps');
+        $staff->update([
+            'username' => 'cashier.arabica',
+            'password_hash' => Hash::make('StrongPass123'),
+        ]);
+
+        $this->post(route('cashier.pin', $merchant->slug), [
+            'username' => 'wrong-user',
+            'password' => 'wrong-password',
+            'pin' => '4321',
+        ])->assertSessionHasErrors('pin');
+
+        $this->post(route('cashier.pin', $merchant->slug), [
+            'username' => 'cashier.arabica',
+            'password' => 'StrongPass123',
+            'pin' => '4321',
+        ])->assertRedirect(route('cashier.index', $merchant->slug));
+
+        $this->get(route('cashier.index', $merchant->slug))
+            ->assertOk()
+            ->assertSee('الكاشير:');
     }
 
     public function test_cashier_pin_earn_redeem_and_referral_loop(): void
@@ -321,6 +411,40 @@ class LoyaltyWalletSystemTest extends TestCase
 
         $friendPass->refresh();
         $this->assertSame(0, $friendPass->available_rewards);
+    }
+
+    public function test_assigned_cashier_cannot_record_transactions_on_another_branch(): void
+    {
+        ['merchant' => $merchant, 'branch' => $branch, 'staff' => $staff] = $this->createMerchantWithProgram();
+        $otherBranch = Branch::create([
+            'merchant_id' => $merchant->id,
+            'name' => 'فرع آخر',
+            'latitude' => 30.1,
+            'longitude' => 31.2,
+            'geofence_radius' => 150,
+            'relevant_text' => 'فرع آخر',
+            'is_active' => true,
+        ]);
+        $staff->update(['branch_id' => $branch->id]);
+        $pass = app(LoyaltyEngineService::class)->registerCustomerAndIssuePass($merchant, [
+            'name' => 'عميل الفرع',
+            'phone' => '01012349999',
+        ]);
+
+        $this->post(route('cashier.pin', $merchant->slug), ['pin' => '4321'])
+            ->assertRedirect(route('cashier.index', $merchant->slug));
+
+        $this->postJson(route('cashier.earn', $merchant->slug), [
+            'serial_number' => $pass->serial_number,
+            'branch_id' => $otherBranch->id,
+            'stamps_count' => 1,
+        ])->assertForbidden();
+
+        $this->postJson(route('cashier.earn', $merchant->slug), [
+            'serial_number' => $pass->serial_number,
+            'branch_id' => $branch->id,
+            'stamps_count' => 1,
+        ])->assertOk();
     }
 
     public function test_cashier_can_scan_customer_card_url_and_only_access_passes_for_their_merchant(): void

@@ -10,6 +10,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use RuntimeException;
 
 class GoogleWalletService
 {
@@ -240,29 +241,36 @@ class GoogleWalletService
     }
 
     /**
-     * Build the "Add to Google Wallet" Save URL using RS256 JWT (or Sandbox JWT preview).
+     * Build the "Add to Google Wallet" Save URL using an RS256 JWT.
      */
     public function buildSaveLink(CustomerPass $pass): array
     {
         $merchant = $pass->merchant;
         $saPath = $merchant->google_service_account_path ?: config('wallet.google.service_account_path');
-        $isProduction = $merchant->hasGoogleProductionCredentials();
-
-        $serviceAccountEmail = 'sandbox@walaapass.iam.gserviceaccount.com';
-        $privateKey = null;
-
-        if ($isProduction && is_file($saPath)) {
-            $saData = json_decode((string) file_get_contents($saPath), true) ?: [];
-            $serviceAccountEmail = $saData['client_email'] ?? $serviceAccountEmail;
-            $privateKey = $saData['private_key'] ?? null;
+        if (! $merchant->hasGoogleProductionCredentials()) {
+            throw new RuntimeException('Google Wallet production credentials are required to create a save link.');
         }
 
+        $serviceAccountJson = file_get_contents($saPath);
+        if ($serviceAccountJson === false) {
+            throw new RuntimeException('Unable to read the Google Wallet service account file.');
+        }
+
+        $saData = json_decode($serviceAccountJson, true);
+        if (! is_array($saData) || ! isset($saData['client_email'], $saData['private_key'])) {
+            throw new RuntimeException('The Google Wallet service account file is invalid.');
+        }
+
+        $siteOrigin = rtrim(url('/'), '/');
         $claims = [
-            'iss' => $serviceAccountEmail,
+            'iss' => $saData['client_email'],
             'aud' => 'google',
             'typ' => 'savetowallet',
             'iat' => now()->timestamp,
-            'origins' => config('wallet.google.origins', []),
+            'origins' => array_values(array_unique([
+                ...config('wallet.google.origins', []),
+                $siteOrigin,
+            ])),
             'payload' => [
                 'loyaltyClasses' => [$this->buildClassPayload($pass)],
                 'loyaltyObjects' => [$this->buildObjectPayload($pass)],
@@ -270,24 +278,21 @@ class GoogleWalletService
         ];
 
         $header = $this->base64UrlEncode(json_encode([
-            'alg' => $privateKey ? 'RS256' : 'none',
+            'alg' => 'RS256',
             'typ' => 'JWT',
-        ]));
-        $body = $this->base64UrlEncode(json_encode($claims, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        ], JSON_THROW_ON_ERROR));
+        $body = $this->base64UrlEncode(json_encode($claims, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
         $signingInput = "{$header}.{$body}";
 
-        $signature = 'SANDBOX_SIGNATURE';
-        if ($privateKey) {
-            $rawSig = '';
-            openssl_sign($signingInput, $rawSig, $privateKey, OPENSSL_ALGO_SHA256);
-            $signature = $this->base64UrlEncode($rawSig);
+        $rawSig = '';
+        if (! openssl_sign($signingInput, $rawSig, $saData['private_key'], OPENSSL_ALGO_SHA256)) {
+            throw new RuntimeException('Unable to sign the Google Wallet save link.');
         }
 
-        $jwt = "{$signingInput}.{$signature}";
+        $jwt = "{$signingInput}.".$this->base64UrlEncode($rawSig);
 
         return [
-            'mode' => $privateKey ? 'production' : 'sandbox',
-            'jwt' => $jwt,
+            'mode' => 'production',
             'save_url' => "https://pay.google.com/gp/v/save/{$jwt}",
             'object_id' => $this->objectId($pass),
             'class_id' => $this->classId($pass),
@@ -325,9 +330,6 @@ class GoogleWalletService
         }
 
         if (! $merchant->hasGoogleProductionCredentials()) {
-            $pass->google_daily_push_count++;
-            $pass->save();
-
             NotificationLog::create([
                 'merchant_id' => $merchant->id,
                 'customer_pass_id' => $pass->id,
@@ -339,15 +341,23 @@ class GoogleWalletService
                 'response_payload' => json_encode([
                     'mode' => 'sandbox',
                     'object_id' => $this->objectId($pass),
-                    'daily_count' => $pass->google_daily_push_count,
                 ]),
                 'sent_at' => now(),
             ]);
 
-            return true;
+            return false;
         }
 
-        $accessToken = $this->fetchGoogleAccessToken($merchant);
+        try {
+            $accessToken = $this->fetchGoogleAccessToken($merchant);
+        } catch (ConnectionException $exception) {
+            Log::warning('GoogleWalletService: unable to obtain an access token for a wallet notification.', [
+                'merchant_id' => $merchant->id,
+                'exception' => $exception->getMessage(),
+            ]);
+            $accessToken = null;
+        }
+
         if (! $accessToken) {
             NotificationLog::create([
                 'merchant_id' => $merchant->id,
@@ -367,18 +377,57 @@ class GoogleWalletService
         $objectId = $this->objectId($pass);
         $baseUrl = 'https://walletobjects.googleapis.com/walletobjects/v1';
 
-        // Sync latest balance/fields first
-        Http::withToken($accessToken)->patch("{$baseUrl}/loyaltyObject/{$objectId}", $this->buildObjectPayload($pass));
+        try {
+            $updateResponse = Http::withToken($accessToken)->patch(
+                "{$baseUrl}/loyaltyObject/{$objectId}",
+                $this->buildObjectPayload($pass)
+            );
 
-        // Send push notification via addMessage
-        $res = Http::withToken($accessToken)->post("{$baseUrl}/loyaltyObject/{$objectId}/addMessage", [
-            'message' => [
-                'header' => $header,
-                'body' => $body,
-                'id' => 'msg_'.now()->timestamp,
-                'messageType' => 'TEXT_AND_NOTIFY',
-            ],
-        ]);
+            if (! $updateResponse->successful()) {
+                NotificationLog::create([
+                    'merchant_id' => $merchant->id,
+                    'customer_pass_id' => $pass->id,
+                    'automation_id' => $automationId,
+                    'channel' => 'google_wallet',
+                    'title' => $header,
+                    'message' => $body,
+                    'status' => 'failed',
+                    'response_payload' => "Object update HTTP {$updateResponse->status()} ".$updateResponse->body(),
+                    'sent_at' => now(),
+                ]);
+
+                return false;
+            }
+
+            $res = Http::withToken($accessToken)->post("{$baseUrl}/loyaltyObject/{$objectId}/addMessage", [
+                'message' => [
+                    'header' => $header,
+                    'body' => $body,
+                    'id' => 'msg_'.now()->timestamp,
+                    'messageType' => 'TEXT_AND_NOTIFY',
+                ],
+            ]);
+        } catch (ConnectionException $exception) {
+            Log::warning('GoogleWalletService: wallet notification request failed.', [
+                'merchant_id' => $merchant->id,
+                'object_id' => $objectId,
+                'exception' => $exception->getMessage(),
+            ]);
+
+            NotificationLog::create([
+                'merchant_id' => $merchant->id,
+                'customer_pass_id' => $pass->id,
+                'automation_id' => $automationId,
+                'channel' => 'google_wallet',
+                'title' => $header,
+                'message' => $body,
+                'status' => 'failed',
+                'response_payload' => $exception->getMessage(),
+                'sent_at' => now(),
+            ]);
+
+            return false;
+        }
 
         if ($res->successful()) {
             $pass->google_daily_push_count++;

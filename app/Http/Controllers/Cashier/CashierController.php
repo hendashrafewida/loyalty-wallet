@@ -12,6 +12,9 @@ use App\Services\Loyalty\LoyaltyEngineService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use InvalidArgumentException;
 
@@ -24,11 +27,21 @@ class CashierController extends Controller
         $merchant->enforceExpiredSubscription();
         abort_unless($merchant->is_active, 404);
         $staff = $this->authenticatedStaff($request, $merchant);
-        $branches = $merchant->branches()->where('is_active', true)->get();
+        $branchesQuery = $merchant->branches()->where('is_active', true);
+        if ($staff?->branch_id) {
+            $branchesQuery->whereKey($staff->branch_id);
+        }
+        $branches = $branchesQuery->get();
         $program = $merchant->activeProgram()->first();
+        $credentialedStaffCount = $merchant->staffMembers()
+            ->where('is_active', true)
+            ->whereNotNull('username')
+            ->whereNotNull('password_hash')
+            ->count();
         $recentTransactions = $staff
             ? PassTransaction::with(['pass.customer', 'branch'])
                 ->where('merchant_id', $merchant->id)
+                ->when($staff->branch_id, fn ($query, $branchId) => $query->where('branch_id', $branchId))
                 ->latest()
                 ->take(10)
                 ->get()
@@ -40,22 +53,51 @@ class CashierController extends Controller
             'branches' => $branches,
             'program' => $program,
             'recentTransactions' => $recentTransactions,
+            'requiresStaffCredentials' => $credentialedStaffCount > 0,
         ]);
     }
 
     public function verifyPin(Request $request, Merchant $merchant): RedirectResponse
     {
         $request->validate([
+            'username' => ['nullable', 'string', 'max:100'],
+            'password' => ['nullable', 'string', 'max:100'],
             'pin' => ['required', 'string', 'min:4', 'max:10'],
         ]);
 
         $staffMembers = $merchant->staffMembers()->where('is_active', true)->get();
-        $matched = $staffMembers->first(fn (StaffMember $s) => $s->verifyPin((string) $request->input('pin')));
+        $username = trim((string) $request->input('username'));
+        $password = (string) $request->input('password');
+        $pin = (string) $request->input('pin');
+        $key = 'cashier-login:'.$merchant->id.'|'.Str::lower($username ?: 'legacy').'|'.$request->ip();
+
+        if (RateLimiter::tooManyAttempts($key, 5)) {
+            throw ValidationException::withMessages([
+                'pin' => 'تم حظر محاولات الدخول مؤقتًا بسبب كثرة المحاولات الخاطئة.',
+            ]);
+        }
+
+        $matched = null;
+        $credentialedMembers = $staffMembers->filter(
+            fn (StaffMember $staff) => $staff->username !== null && $staff->password_hash !== null
+        );
+
+        if ($credentialedMembers->isNotEmpty()) {
+            $matched = $credentialedMembers->first(fn (StaffMember $staff) => hash_equals(Str::lower($staff->username), Str::lower($username))
+                && $staff->verifyPassword($password)
+                && $staff->verifyPin($pin)
+            );
+        } else {
+            $matched = $staffMembers->first(fn (StaffMember $staff) => $staff->verifyPin($pin));
+        }
 
         if (! $matched) {
+            RateLimiter::hit($key, 60);
+
             return back()->withErrors(['pin' => 'رمز الـ PIN غير صحيح أو الموظف غير نشط.']);
         }
 
+        RateLimiter::clear($key);
         $matched->update(['last_active_at' => now()]);
         $request->session()->put("cashier_staff_{$merchant->id}", $matched->id);
 
@@ -88,16 +130,22 @@ class CashierController extends Controller
             $publicToken = $matches[1];
         }
 
-        $pass = CustomerPass::with(['customer', 'program'])
-            ->where('merchant_id', $merchant->id)
-            ->where(function ($q) use ($query, $publicToken) {
-                $q->where('serial_number', $query);
-                if ($publicToken !== null) {
-                    $q->orWhere('public_token', $publicToken);
-                }
-                $q->orWhereHas('customer', fn ($c) => $c->where('phone', 'like', "%{$query}%"));
-            })
-            ->first();
+        $passQuery = CustomerPass::with(['customer', 'program'])
+            ->where('merchant_id', $merchant->id);
+
+        if ($publicToken !== null) {
+            $pass = (clone $passQuery)->where('public_token', $publicToken)->first();
+        } elseif (preg_match('/^WP-[A-Z0-9]{4}-[A-Z0-9]{4}$/', $query)) {
+            $pass = (clone $passQuery)->where('serial_number', $query)->first();
+        } else {
+            $phone = app(LoyaltyEngineService::class)->normalizePhone($query);
+            $phoneVariants = app(LoyaltyEngineService::class)->phoneVariants($query);
+            $pass = (clone $passQuery)
+                ->whereHas('customer', fn ($customer) => $customer
+                    ->whereIn('phone', $phoneVariants)
+                    ->orWhere('phone', $phone))
+                ->first();
+        }
 
         if (! $pass) {
             return response()->json(['message' => 'لم يتم العثور على كارت مطابق لهذا العميل.'], 404);
@@ -142,11 +190,7 @@ class CashierController extends Controller
             ->where('serial_number', $data['serial_number'])
             ->firstOrFail();
 
-        $branch = null;
-        $branchId = $data['branch_id'] ?? $staff->branch_id;
-        if ($branchId) {
-            $branch = Branch::where('merchant_id', $merchant->id)->find($branchId);
-        }
+        $branch = $this->authorizedBranch($merchant, $staff, $data['branch_id'] ?? null);
 
         $result = $this->loyaltyEngine->recordVisitAndEarn(
             $pass,
@@ -192,11 +236,7 @@ class CashierController extends Controller
             ->where('serial_number', $data['serial_number'])
             ->firstOrFail();
 
-        $branch = null;
-        $branchId = $data['branch_id'] ?? $staff->branch_id;
-        if ($branchId) {
-            $branch = Branch::where('merchant_id', $merchant->id)->find($branchId);
-        }
+        $branch = $this->authorizedBranch($merchant, $staff, $data['branch_id'] ?? null);
 
         try {
             $this->loyaltyEngine->redeemReward(
@@ -224,6 +264,26 @@ class CashierController extends Controller
                 'balance_label' => $pass->balanceLabel(),
             ],
         ]);
+    }
+
+    private function authorizedBranch(Merchant $merchant, StaffMember $staff, ?int $requestedBranchId): ?Branch
+    {
+        $branchId = $staff->branch_id ?? $requestedBranchId;
+        if (! $branchId) {
+            return null;
+        }
+
+        if ($staff->branch_id && $requestedBranchId && (int) $requestedBranchId !== (int) $staff->branch_id) {
+            abort(403, 'لا تملك صلاحية تسجيل عمليات على فرع آخر.');
+        }
+
+        $branch = Branch::where('merchant_id', $merchant->id)
+            ->where('is_active', true)
+            ->find($branchId);
+
+        abort_unless($branch, 404, 'الفرع غير متاح لهذا المكان.');
+
+        return $branch;
     }
 
     private function authenticatedStaff(Request $request, Merchant $merchant): ?StaffMember

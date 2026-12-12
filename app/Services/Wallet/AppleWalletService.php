@@ -84,7 +84,7 @@ class AppleWalletService
         }
 
         $branchList = $merchant->branches->where('is_active', true)
-            ->map(fn ($b) => "{$b->name}: {$b->address}" . ($b->phone ? " ({$b->phone})" : ''))
+            ->map(fn ($b) => "{$b->name}: {$b->address}".($b->phone ? " ({$b->phone})" : ''))
             ->implode("\n");
 
         if ($branchList !== '') {
@@ -155,15 +155,19 @@ class AppleWalletService
      */
     public function createPkpassFile(CustomerPass $pass): string
     {
+        $pass->loadMissing(['merchant', 'program', 'customer']);
+        $merchant = $pass->merchant;
+        if (! $merchant->hasAppleProductionCredentials()) {
+            throw new RuntimeException('Apple Wallet production certificates are required to create a valid pass.');
+        }
+
         if (! class_exists(ZipArchive::class)) {
             throw new RuntimeException('PHP ZipArchive extension is required to build .pkpass packages.');
         }
 
-        $pass->loadMissing(['merchant', 'program', 'customer']);
-        $merchant = $pass->merchant;
         $program = $pass->program;
 
-        $tempDir = storage_path('app/wallet/tmp/' . $pass->serial_number . '_' . uniqid());
+        $tempDir = storage_path('app/wallet/tmp/'.$pass->serial_number.'_'.uniqid());
         if (! is_dir($tempDir)) {
             mkdir($tempDir, 0775, true);
         }
@@ -172,26 +176,26 @@ class AppleWalletService
             $this->buildPassPayload($pass),
             JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
         );
-        file_put_contents($tempDir . '/pass.json', $passJson);
+        file_put_contents($tempDir.'/pass.json', $passJson);
 
         // Prepare required PassKit images (icon, logo, optional strip)
         [$r, $g, $b] = $this->hexToRgbComponents($program->bg_color ?: '#1E1B4B');
-        $this->writePngAsset($tempDir . '/icon.png', 29, 29, $r, $g, $b);
-        $this->writePngAsset($tempDir . '/icon@2x.png', 58, 58, $r, $g, $b);
+        $this->writePngAsset($tempDir.'/icon.png', 29, 29, $r, $g, $b);
+        $this->writePngAsset($tempDir.'/icon@2x.png', 58, 58, $r, $g, $b);
 
         if ($merchant->logo_path && Storage::disk('public')->exists($merchant->logo_path)) {
             $logoFull = Storage::disk('public')->path($merchant->logo_path);
-            @copy($logoFull, $tempDir . '/logo.png');
-            @copy($logoFull, $tempDir . '/logo@2x.png');
+            @copy($logoFull, $tempDir.'/logo.png');
+            @copy($logoFull, $tempDir.'/logo@2x.png');
         } else {
-            $this->writePngAsset($tempDir . '/logo.png', 160, 50, $r, $g, $b);
-            $this->writePngAsset($tempDir . '/logo@2x.png', 320, 100, $r, $g, $b);
+            $this->writePngAsset($tempDir.'/logo.png', 160, 50, $r, $g, $b);
+            $this->writePngAsset($tempDir.'/logo@2x.png', 320, 100, $r, $g, $b);
         }
 
         if ($program->strip_image_path && Storage::disk('public')->exists($program->strip_image_path)) {
             $stripFull = Storage::disk('public')->path($program->strip_image_path);
-            @copy($stripFull, $tempDir . '/strip.png');
-            @copy($stripFull, $tempDir . '/strip@2x.png');
+            @copy($stripFull, $tempDir.'/strip.png');
+            @copy($stripFull, $tempDir.'/strip@2x.png');
         }
 
         // Build manifest.json (SHA-1 hash of every asset)
@@ -200,27 +204,22 @@ class AppleWalletService
             if ($file === '.' || $file === '..') {
                 continue;
             }
-            $manifest[$file] = sha1_file($tempDir . '/' . $file);
+            $manifest[$file] = sha1_file($tempDir.'/'.$file);
         }
-        $manifestPath = $tempDir . '/manifest.json';
+        $manifestPath = $tempDir.'/manifest.json';
         file_put_contents($manifestPath, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
 
         // Sign manifest.json -> signature
-        $signaturePath = $tempDir . '/signature';
-        if ($merchant->hasAppleProductionCredentials()) {
-            $this->signManifestWithOpenSsl($merchant, $manifestPath, $signaturePath);
-        } else {
-            // Sandbox signature placeholder so local inspection & tests work cleanly
-            file_put_contents($signaturePath, 'SANDBOX_SIGNATURE_REQUIRES_APPLE_PASS_TYPE_P12_AND_WWDR');
-        }
+        $signaturePath = $tempDir.'/signature';
+        $this->signManifestWithOpenSsl($merchant, $manifestPath, $signaturePath);
 
         $outDir = storage_path('app/wallet/pkpass');
         if (! is_dir($outDir)) {
             mkdir($outDir, 0775, true);
         }
-        $pkpassPath = $outDir . '/' . $pass->serial_number . '.pkpass';
+        $pkpassPath = $outDir.'/'.$pass->serial_number.'.pkpass';
 
-        $zip = new ZipArchive();
+        $zip = new ZipArchive;
         if ($zip->open($pkpassPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
             throw new RuntimeException('Unable to create .pkpass zip archive.');
         }
@@ -229,14 +228,14 @@ class AppleWalletService
             if ($file === '.' || $file === '..') {
                 continue;
             }
-            $zip->addFile($tempDir . '/' . $file, $file);
+            $zip->addFile($tempDir.'/'.$file, $file);
         }
         $zip->close();
 
         // Cleanup temporary directory
         foreach (scandir($tempDir) as $file) {
             if ($file !== '.' && $file !== '..') {
-                @unlink($tempDir . '/' . $file);
+                @unlink($tempDir.'/'.$file);
             }
         }
         @rmdir($tempDir);
@@ -256,9 +255,9 @@ class AppleWalletService
             throw new RuntimeException('Failed to read Apple Pass Type .p12 certificate.');
         }
 
-        $pemCertPath = $manifestPath . '.cert.pem';
-        $pemKeyPath = $manifestPath . '.key.pem';
-        $signedMimePath = $manifestPath . '.signed.pem';
+        $pemCertPath = $manifestPath.'.cert.pem';
+        $pemKeyPath = $manifestPath.'.key.pem';
+        $signedMimePath = $manifestPath.'.signed.pem';
 
         file_put_contents($pemCertPath, $certs['cert']);
         file_put_contents($pemKeyPath, $certs['pkey']);
@@ -266,8 +265,8 @@ class AppleWalletService
         $signed = openssl_pkcs7_sign(
             $manifestPath,
             $signedMimePath,
-            'file://' . $pemCertPath,
-            ['file://' . $pemKeyPath, (string) $certPassword],
+            'file://'.$pemCertPath,
+            ['file://'.$pemKeyPath, (string) $certPassword],
             [],
             PKCS7_BINARY | PKCS7_DETACHED,
             $wwdrPath
@@ -301,7 +300,7 @@ class AppleWalletService
         if ($program->type === 'stamps') {
             $filled = min($pass->stamps_balance, $program->stamps_required);
             $empty = max(0, $program->stamps_required - $filled);
-            $visual = trim(str_repeat($program->stampEmoji() . ' ', $filled) . str_repeat('○ ', $empty));
+            $visual = trim(str_repeat($program->stampEmoji().' ', $filled).str_repeat('○ ', $empty));
 
             return [
                 'key' => 'balance',
@@ -315,7 +314,7 @@ class AppleWalletService
             return [
                 'key' => 'balance',
                 'label' => 'رصيد الكاش باك',
-                'value' => number_format((float) $pass->cashback_balance, 2) . ' ج.م',
+                'value' => number_format((float) $pass->cashback_balance, 2).' ج.م',
                 'changeMessage' => 'رصيدك الحالي: %@',
             ];
         }
@@ -340,9 +339,9 @@ class AppleWalletService
     private function buildSecondaryFields(CustomerPass $pass, LoyaltyProgram $program): array
     {
         $remaining = match ($program->type) {
-            'stamps' => max(0, $program->stamps_required - $pass->stamps_balance) . ' ختم متبقي',
-            'points' => max(0, $program->reward_points_cost - $pass->points_balance) . ' نقطة للمكافأة',
-            'cashback' => $program->cashback_percent . '% استرداد',
+            'stamps' => max(0, $program->stamps_required - $pass->stamps_balance).' ختم متبقي',
+            'points' => max(0, $program->reward_points_cost - $pass->points_balance).' نقطة للمكافأة',
+            'cashback' => $program->cashback_percent.'% استرداد',
             default => $program->reward_title,
         };
 
@@ -371,7 +370,7 @@ class AppleWalletService
     {
         $hex = ltrim(trim($hex), '#');
         if (strlen($hex) === 3) {
-            $hex = $hex[0] . $hex[0] . $hex[1] . $hex[1] . $hex[2] . $hex[2];
+            $hex = $hex[0].$hex[0].$hex[1].$hex[1].$hex[2].$hex[2];
         }
         if (strlen($hex) !== 6) {
             return [30, 27, 75];

@@ -15,7 +15,7 @@ class ApplePushService
         $merchant = $pass->merchant;
 
         if ($pass->appleRegistrations->isEmpty()) {
-            // If the pass was downloaded for Apple or is in sandbox preview, log sandbox readiness
+            // Track the missing device registration until Apple Wallet adds the pass on a device.
             if ($pass->wallet_platform === 'apple') {
                 NotificationLog::create([
                     'merchant_id' => $merchant->id,
@@ -64,12 +64,12 @@ class ApplePushService
                 'response_payload' => json_encode([
                     'mode' => 'sandbox',
                     'device' => $registration->device_library_identifier,
-                    'push_token' => substr($registration->push_token, 0, 12) . '...',
+                    'push_token' => substr($registration->push_token, 0, 12).'...',
                 ]),
                 'sent_at' => now(),
             ]);
 
-            return true;
+            return false;
         }
 
         $certPath = $merchant->apple_cert_path ?: config('wallet.apple.cert_path');
@@ -89,7 +89,7 @@ class ApplePushService
         }
 
         $tmpPem = tempnam(sys_get_temp_dir(), 'apns_');
-        file_put_contents($tmpPem, $certs['cert'] . "\n" . $certs['pkey']);
+        file_put_contents($tmpPem, $certs['cert']."\n".$certs['pkey']);
 
         $ch = curl_init($url);
         curl_setopt_array($ch, [

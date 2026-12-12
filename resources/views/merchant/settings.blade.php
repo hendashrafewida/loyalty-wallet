@@ -6,7 +6,7 @@
 <div class="max-w-3xl space-y-6">
     <div>
         <h1 class="text-2xl font-black">إعدادات المتجر وشهادات Apple & Google Wallet</h1>
-        <p class="text-sm text-slate-500">في الوضع التجريبي (Sandbox) يعمل كل شيء للمعاينة؛ وعند التفعيل الفعلي (Production) ارفع شهادات Apple و Google هنا</p>
+        <p class="text-sm text-slate-500">وضع Sandbox للمعاينة فقط: لا يضيف كروتاً حقيقية ولا يرسل إشعارات للمحافظ. للتفعيل الفعلي، أكملي إعدادات كل محفظة ثم اختاري Production.</p>
     </div>
 
     <form method="POST" action="{{ route('merchant.settings.update') }}" enctype="multipart/form-data"
@@ -21,7 +21,7 @@
             <div>
                 <label class="block text-xs font-bold text-slate-600 mb-1">وضع التشغيل (Wallet Mode)</label>
                 <select name="wallet_mode" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold">
-                    <option value="sandbox" @selected($merchant->wallet_mode === 'sandbox')>Sandbox (تجربة ومعاينة محلية)</option>
+                    <option value="sandbox" @selected($merchant->wallet_mode === 'sandbox')>Sandbox (معاينة فقط، بدون حفظ أو إشعارات فعلية)</option>
                     <option value="production" @selected($merchant->wallet_mode === 'production')>Production (توقيع فعلي بشهادات Apple/Google)</option>
                 </select>
             </div>
@@ -38,7 +38,7 @@
             <div class="flex items-center justify-between">
                 <h2 class="font-extrabold text-sm"> إعدادات Apple Wallet (.pkpass & APNs)</h2>
                 <span class="text-xs font-bold {{ $merchant->hasAppleProductionCredentials() ? 'text-emerald-600' : 'text-amber-600' }}">
-                    {{ $merchant->hasAppleProductionCredentials() ? '✓ الشهادات مرفوعة' : 'وضع Sandbox' }}
+                    {{ $merchant->hasAppleProductionCredentials() ? '✓ الشهادات مرفوعة' : ($merchant->wallet_mode === 'sandbox' ? 'وضع Sandbox' : 'الإعداد غير مكتمل') }}
                 </span>
             </div>
             <div class="grid sm:grid-cols-3 gap-3">
@@ -65,6 +65,7 @@
                     <input type="file" name="apple_wwdr" class="w-full text-xs">
                 </div>
             </div>
+            <p class="text-xs leading-relaxed text-slate-500">لاستقبال تحديثات Apple Wallet، يجب أن يكون الكارت موقّعاً بالشهادات الصحيحة ومضافاً فعلياً إلى جهاز العميل؛ بعدها يسجل الجهاز نفسه لاستقبال تحديثات APNs.</p>
         </div>
 
         {{-- Google Wallet --}}
@@ -72,7 +73,7 @@
             <div class="flex items-center justify-between">
                 <h2 class="font-extrabold text-sm">G إعدادات Google Wallet API</h2>
                 <span class="text-xs font-bold {{ $merchant->hasGoogleProductionCredentials() ? 'text-emerald-600' : 'text-amber-600' }}">
-                    {{ $merchant->hasGoogleProductionCredentials() ? '✓ Service Account مرفوع' : 'وضع Sandbox' }}
+                    {{ $merchant->hasGoogleProductionCredentials() ? '✓ Service Account مرفوع' : ($merchant->wallet_mode === 'sandbox' ? 'وضع Sandbox' : 'الإعداد غير مكتمل') }}
                 </span>
             </div>
             <div class="grid sm:grid-cols-2 gap-3">
@@ -89,6 +90,7 @@
                 <label class="block text-[11px] font-bold text-slate-500 mb-1">ملف Google Service Account (.json)</label>
                 <input type="file" name="google_sa_json" accept=".json,application/json" class="w-full text-xs">
             </div>
+            <p class="text-xs leading-relaxed text-slate-500">يتطلب Google Wallet حساب Issuer مفعّلاً، وإتاحة Google Wallet API لحساب الخدمة. لن تظهر بطاقة فعلية قبل استكمال هذه المتطلبات.</p>
         </div>
 
         <button type="submit" class="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm">

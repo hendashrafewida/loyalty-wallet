@@ -14,7 +14,9 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 class AuthController extends Controller
@@ -39,6 +41,64 @@ class AuthController extends Controller
         $user = $request->user();
 
         return redirect()->intended($user->isSuperAdmin() ? route('admin.dashboard') : route('merchant.dashboard'));
+    }
+
+    public function showMerchantLogin(Merchant $merchant): View
+    {
+        abort_unless($merchant->is_active, 404);
+        $merchant->enforceExpiredSubscription();
+        abort_unless($merchant->is_active, 404);
+
+        return view('auth.login', [
+            'merchant' => $merchant,
+            'loginAction' => route('merchant.login.post', $merchant->slug),
+        ]);
+    }
+
+    public function merchantLogin(Request $request, Merchant $merchant): RedirectResponse
+    {
+        abort_unless($merchant->is_active, 404);
+        $merchant->enforceExpiredSubscription();
+        abort_unless($merchant->is_active, 404);
+
+        $credentials = $request->validate([
+            'email' => ['required', 'email'],
+            'password' => ['required', 'string'],
+        ]);
+
+        $key = 'merchant-login:'.$merchant->id.'|'.Str::lower($credentials['email']).'|'.$request->ip();
+        if (RateLimiter::tooManyAttempts($key, 5)) {
+            throw ValidationException::withMessages([
+                'email' => 'تجاوزت عدد محاولات الدخول المسموحة. حاول مرة أخرى بعد دقيقة.',
+            ]);
+        }
+
+        $attempt = Auth::attempt([
+            'email' => $credentials['email'],
+            'password' => $credentials['password'],
+            'merchant_id' => $merchant->id,
+        ], $request->boolean('remember'));
+
+        if (! $attempt) {
+            RateLimiter::hit($key, 60);
+
+            throw ValidationException::withMessages([
+                'email' => 'بيانات الدخول غير صحيحة لهذا المكان.',
+            ]);
+        }
+
+        $request->session()->regenerate();
+        $user = $request->user();
+        if (! $user->isMerchant() || $user->merchant_id !== $merchant->id) {
+            Auth::logout();
+            throw ValidationException::withMessages([
+                'email' => 'هذا الحساب ليس مالكًا أو مديرًا لهذا المكان.',
+            ]);
+        }
+
+        RateLimiter::clear($key);
+
+        return redirect()->route('tenant.dashboard', $merchant->slug);
     }
 
     public function showRegister(): View
@@ -108,6 +168,8 @@ class AuthController extends Controller
             StaffMember::create([
                 'merchant_id' => $merchant->id,
                 'name' => 'كاشير 1',
+                'username' => 'cashier1',
+                'password_hash' => Hash::make('123456'),
                 'pin_hash' => Hash::make('1234'),
                 'role' => 'cashier',
             ]);
@@ -134,10 +196,9 @@ class AuthController extends Controller
             ]);
         });
 
-        Auth::login($user);
-
-        return redirect()->route('merchant.dashboard')
-            ->with('success', 'تم إنشاء حساب متجرك وبدأت تجربتك المجانية لمدة 14 يومًا. الاشتراك المدفوع يحتاج التواصل معنا وتفعيله من الإدارة.');
+        return redirect()->route('merchant.login', $user->merchant->slug)
+            ->withInput(['email' => $user->email])
+            ->with('success', 'تم إنشاء حساب متجرك وبدأت تجربتك المجانية لمدة 14 يومًا. سجّل الدخول برابط المكان الآن.');
     }
 
     public function logout(Request $request): RedirectResponse

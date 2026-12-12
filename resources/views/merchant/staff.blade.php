@@ -21,6 +21,20 @@
             <label class="block text-xs font-bold text-slate-600 mb-1">اسم الموظف</label>
             <input type="text" name="name" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm">
         </div>
+        <div class="grid sm:grid-cols-2 gap-2">
+            <div>
+                <label class="block text-xs font-bold text-slate-600 mb-1">اسم المستخدم</label>
+                <input type="text" name="username" required minlength="4" maxlength="100" autocomplete="off" dir="ltr" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm">
+            </div>
+            <div>
+                <label class="block text-xs font-bold text-slate-600 mb-1">كلمة المرور</label>
+                <input type="password" name="password" required minlength="8" maxlength="100" autocomplete="new-password" dir="ltr" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm">
+            </div>
+        </div>
+        <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">تأكيد كلمة المرور</label>
+            <input type="password" name="password_confirmation" required minlength="8" maxlength="100" autocomplete="new-password" dir="ltr" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm">
+        </div>
         <div>
             <label class="block text-xs font-bold text-slate-600 mb-1">رمز الدخول (PIN من 4–6 أرقام)</label>
             <input type="text" name="pin" required minlength="4" maxlength="10" dir="ltr" placeholder="5678" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono">
