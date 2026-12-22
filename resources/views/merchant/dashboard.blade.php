@@ -20,9 +20,14 @@
             </div>
         </div>
     @elseif($merchant->subscription_status === 'suspended')
-        <div class="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900">
+        <div class="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900 space-y-2">
             <div class="font-extrabold">الاشتراك موقوف</div>
-            <div class="mt-1 text-xs">يرجى تجديد الاشتراك لإعادة تفعيل جميع خدمات المحل.</div>
+            <div class="text-xs">يرجى تجديد الاشتراك لإعادة تفعيل جميع خدمات المحل وشاشة الكاشير.</div>
+            <a href="https://wa.me/201027116254?text={{ rawurlencode('مرحباً، أرغب في تجديد اشتراك متجر '.$merchant->name) }}"
+               target="_blank" rel="noopener noreferrer"
+               class="inline-block rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-500">
+                تواصل لتجديد الاشتراك عبر واتساب
+            </a>
         </div>
     @else
         <div class="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">

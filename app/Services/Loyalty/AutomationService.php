@@ -24,7 +24,11 @@ class AutomationService
 
         $summary = [];
         foreach ($automations as $automation) {
-            if (! $automation->merchant || ! $automation->merchant->is_active) {
+            if (! $automation->merchant) {
+                continue;
+            }
+            $automation->merchant->enforceExpiredSubscription();
+            if (! $automation->merchant->is_active) {
                 continue;
             }
             if (! $this->isDueNow($automation, $now)) {
@@ -48,9 +52,10 @@ class AutomationService
             ->get();
 
         $sentCount = 0;
+        $isSegmentedTrigger = in_array($automation->trigger_type, ['birthday', 'win_back', 'near_reward', 'points_expiring'], true);
 
         foreach ($passes as $pass) {
-            $mustMatchTrigger = ! $force || $automation->trigger_type === 'birthday';
+            $mustMatchTrigger = ! $force || $isSegmentedTrigger;
             if ($mustMatchTrigger && ! $this->matchesTrigger($automation, $pass, $now)) {
                 continue;
             }
@@ -96,8 +101,10 @@ class AutomationService
             $sentCount++;
         }
 
-        $automation->last_run_at = $now;
-        $automation->save();
+        if (! $force) {
+            $automation->last_run_at = $now;
+            $automation->save();
+        }
 
         return $sentCount;
     }
@@ -189,9 +196,25 @@ class AutomationService
         }
 
         if ($automation->trigger_type === 'near_reward') {
-            $isNear = $program->type === 'stamps'
-                ? $pass->stamps_balance === max(1, $program->stamps_required - 1)
-                : ($program->reward_points_cost > 0 && $pass->points_balance >= (int) ($program->reward_points_cost * 0.8) && $pass->points_balance < $program->reward_points_cost);
+            $isNear = false;
+            if ($program->type === 'stamps') {
+                $isNear = $pass->stamps_balance === max(1, $program->stamps_required - 1);
+            } elseif ($program->type === 'cashback') {
+                $minRedeem = (float) $program->min_redeem_amount;
+                $isNear = $minRedeem > 0
+                    && (float) $pass->cashback_balance >= round($minRedeem * 0.8, 2)
+                    && (float) $pass->cashback_balance < $minRedeem;
+            } elseif ($program->type === 'membership') {
+                $nextTier = collect($program->defaultTiers())
+                    ->sortBy('min_points')
+                    ->first(fn (array $tier): bool => (int) ($tier['min_points'] ?? 0) > $pass->lifetime_points);
+                $nextThreshold = (int) ($nextTier['min_points'] ?? 0);
+                $isNear = $nextThreshold > 0 && $pass->lifetime_points >= (int) ($nextThreshold * 0.8);
+            } else {
+                $isNear = $program->reward_points_cost > 0
+                    && $pass->points_balance >= (int) ($program->reward_points_cost * 0.8)
+                    && $pass->points_balance < $program->reward_points_cost;
+            }
 
             if (! $isNear) {
                 return false;

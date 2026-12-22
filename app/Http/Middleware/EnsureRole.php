@@ -37,7 +37,14 @@ class EnsureRole
         }
 
         if ($user->isMerchant() && (! $user->merchant || ! $user->merchant->is_active)) {
-            abort(403, 'حساب المتجر غير نشط حالياً.');
+            $isSuspendedOverview = $user->merchant
+                && $user->merchant->subscription_status === 'suspended'
+                && $request->isMethod('GET')
+                && $request->routeIs(['merchant.dashboard', 'tenant.dashboard']);
+
+            if (! $isSuspendedOverview) {
+                abort(403, 'حساب المتجر غير نشط حالياً. يرجى تجديد الاشتراك لاستعادة الخدمة.');
+            }
         }
 
         return $next($request);

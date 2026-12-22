@@ -207,7 +207,7 @@
                             </td>
                             <td class="p-3">
                                 @if($pass)
-                                    <a href="{{ route('public.card.show', $pass->public_token) }}" target="_blank" class="text-indigo-600 font-bold hover:underline">فتح الكارت</a>
+                                    <a href="{{ $pass->publicCardUrl() }}" target="_blank" rel="noopener noreferrer" class="text-indigo-600 font-bold hover:underline">فتح الكارت</a>
                                 @else
                                     —
                                 @endif
@@ -265,7 +265,7 @@
                                         <label class="flex items-center gap-1 text-[11px]">
                                             <input type="checkbox" name="is_active" value="1" @checked($m->is_active)> مفعّل
                                         </label>
-                                        <button class="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold">حفظ</button>
+                                        <button type="submit" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold">تفعيل / تحديث الباقة</button>
                                     </form>
                                 </td>
                                 <td class="p-3">

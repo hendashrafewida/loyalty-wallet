@@ -32,7 +32,11 @@ class AutomationController extends Controller
 
     public function store(Request $request): RedirectResponse
     {
-        $merchant = $request->user()->merchant()->firstOrFail();
+        $merchant = $request->user()->merchant()->with('plan')->firstOrFail();
+
+        if (! $merchant->plan->allows_automations) {
+            return back()->withErrors(['plan' => 'باقة اشتراكك الحالية لا تتضمن قواعد الأتمتة التلقائية. يرجى الترقية.']);
+        }
 
         $birthdayRewardType = $request->input('birthday_reward_type');
         $birthdayRewardValueRules = [
@@ -127,6 +131,11 @@ class AutomationController extends Controller
     public function runNow(Request $request, Automation $automation): RedirectResponse
     {
         abort_unless($automation->merchant_id === $request->user()->merchant_id, 403);
+        $automation->loadMissing('merchant.plan');
+        if (! $automation->merchant->plan->allows_automations) {
+            return back()->withErrors(['plan' => 'باقة اشتراكك الحالية لا تتضمن تشغيل الأتمتة.']);
+        }
+
         $count = $this->automationService->runAutomation($automation, now(), force: true);
 
         return back()->with('success', "تم تشغيل القاعدة ومعالجة {$count} بطاقة. راجعي سجل الإشعارات لمعرفة حالة كل محفظة.");
@@ -145,21 +154,13 @@ class AutomationController extends Controller
             ->where('status', 'active')
             ->get();
 
-        $delivered = ['apple' => 0, 'google' => 0];
+        $queued = 0;
         foreach ($passes as $pass) {
-            $results = $this->broadcaster->notifyPass($pass, $data['title'], $data['message']);
-            $delivered['apple'] += $results['apple'];
-            $delivered['google'] += (int) $results['google'];
+            $this->broadcaster->notifyPass($pass, $data['title'], $data['message']);
+            $queued++;
         }
 
-        if ($delivered['apple'] === 0 && $delivered['google'] === 0) {
-            return back()->with('warning', 'لم يصل أي إشعار إلى Apple أو Google Wallet. تأكدي من تفعيل Production، وصحة الشهادات، وأن العميل أضاف الكارت إلى محفظته.');
-        }
-
-        return back()->with(
-            'success',
-            "تم الإرسال فعلياً إلى {$delivered['apple']} جهاز Apple و {$delivered['google']} بطاقة Google Wallet."
-        );
+        return back()->with('success', "تمت جدولة تحديث {$queued} بطاقة. ستظهر حالة الإرسال الفعلية في سجل الإشعارات.");
     }
 
     public function destroy(Request $request, Automation $automation): RedirectResponse

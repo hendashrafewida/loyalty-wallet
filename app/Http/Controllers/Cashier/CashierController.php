@@ -8,6 +8,7 @@ use App\Models\CustomerPass;
 use App\Models\Merchant;
 use App\Models\PassTransaction;
 use App\Models\StaffMember;
+use App\Services\Loyalty\IdempotencyKeyConflictException;
 use App\Services\Loyalty\LoyaltyEngineService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -38,6 +39,7 @@ class CashierController extends Controller
             ->whereNotNull('username')
             ->whereNotNull('password_hash')
             ->count();
+        $hasActiveStaff = $merchant->staffMembers()->where('is_active', true)->exists();
         $recentTransactions = $staff
             ? PassTransaction::with(['pass.customer', 'branch'])
                 ->where('merchant_id', $merchant->id)
@@ -54,11 +56,15 @@ class CashierController extends Controller
             'program' => $program,
             'recentTransactions' => $recentTransactions,
             'requiresStaffCredentials' => $credentialedStaffCount > 0,
+            'hasActiveStaff' => $hasActiveStaff,
         ]);
     }
 
     public function verifyPin(Request $request, Merchant $merchant): RedirectResponse
     {
+        $merchant->enforceExpiredSubscription();
+        abort_unless($merchant->is_active, 404);
+
         $request->validate([
             'username' => ['nullable', 'string', 'max:100'],
             'password' => ['nullable', 'string', 'max:100'],
@@ -66,6 +72,10 @@ class CashierController extends Controller
         ]);
 
         $staffMembers = $merchant->staffMembers()->where('is_active', true)->get();
+        if ($staffMembers->isEmpty()) {
+            return back()->withErrors(['pin' => 'لم يتم إعداد حسابات للكاشير بعد. تواصل مع مدير المتجر لإضافة الموظفين.']);
+        }
+
         $username = trim((string) $request->input('username'));
         $password = (string) $request->input('password');
         $pin = (string) $request->input('pin');
@@ -78,11 +88,24 @@ class CashierController extends Controller
         }
 
         $matched = null;
+        $mustChangePassword = $staffMembers->first(fn (StaffMember $staff) => $staff->must_change_password
+            && $staff->username !== null
+            && hash_equals(Str::lower($staff->username), Str::lower($username)));
+
+        if ($mustChangePassword) {
+            return back()->withErrors(['pin' => 'بيانات هذا الحساب قديمة. على مدير المتجر تحديث كلمة المرور قبل تسجيل الدخول.']);
+        }
+
+        $credentialsConfigured = $staffMembers->contains(
+            fn (StaffMember $staff) => $staff->username !== null || $staff->password_hash !== null || $staff->must_change_password
+        );
         $credentialedMembers = $staffMembers->filter(
-            fn (StaffMember $staff) => $staff->username !== null && $staff->password_hash !== null
+            fn (StaffMember $staff) => ! $staff->must_change_password
+                && $staff->username !== null
+                && $staff->password_hash !== null
         );
 
-        if ($credentialedMembers->isNotEmpty()) {
+        if ($credentialsConfigured) {
             $matched = $credentialedMembers->first(fn (StaffMember $staff) => hash_equals(Str::lower($staff->username), Str::lower($username))
                 && $staff->verifyPassword($password)
                 && $staff->verifyPin($pin)
@@ -99,6 +122,7 @@ class CashierController extends Controller
 
         RateLimiter::clear($key);
         $matched->update(['last_active_at' => now()]);
+        $request->session()->regenerate();
         $request->session()->put("cashier_staff_{$merchant->id}", $matched->id);
 
         return redirect()->route('cashier.index', $merchant->slug);
@@ -113,6 +137,11 @@ class CashierController extends Controller
 
     public function lookup(Request $request, Merchant $merchant): JsonResponse
     {
+        $merchant->enforceExpiredSubscription();
+        if (! $merchant->is_active) {
+            return response()->json(['message' => 'حساب المتجر غير نشط حالياً.'], 403);
+        }
+
         if (! $this->authenticatedStaff($request, $merchant)) {
             return response()->json(['message' => 'يرجى تسجيل الدخول برمز الكاشير أولاً.'], 401);
         }
@@ -126,7 +155,7 @@ class CashierController extends Controller
         $cardPath = parse_url($query, PHP_URL_PATH);
         if (preg_match('/^[a-f0-9]{64}$/D', $query)) {
             $publicToken = $query;
-        } elseif (is_string($cardPath) && preg_match('#(?:^|/)card/([a-f0-9]{64})/?$#', $cardPath, $matches)) {
+        } elseif (is_string($cardPath) && preg_match('#(?:^|/)card/(?:[^/]+/)?([a-f0-9]{64})/?$#', $cardPath, $matches)) {
             $publicToken = $matches[1];
         }
 
@@ -173,6 +202,11 @@ class CashierController extends Controller
 
     public function earn(Request $request, Merchant $merchant): JsonResponse
     {
+        $merchant->enforceExpiredSubscription();
+        if (! $merchant->is_active) {
+            return response()->json(['message' => 'حساب المتجر غير نشط حالياً.'], 403);
+        }
+
         $staff = $this->authenticatedStaff($request, $merchant);
         if (! $staff) {
             return response()->json(['message' => 'يرجى تسجيل الدخول برمز الكاشير أولاً.'], 401);
@@ -180,6 +214,7 @@ class CashierController extends Controller
 
         $data = $request->validate([
             'serial_number' => ['required', 'string'],
+            'idempotency_key' => ['required', 'uuid'],
             'purchase_amount' => ['nullable', 'numeric', 'min:0'],
             'stamps_count' => ['nullable', 'integer', 'min:1', 'max:20'],
             'branch_id' => ['nullable', 'integer'],
@@ -192,19 +227,26 @@ class CashierController extends Controller
 
         $branch = $this->authorizedBranch($merchant, $staff, $data['branch_id'] ?? null);
 
-        $result = $this->loyaltyEngine->recordVisitAndEarn(
-            $pass,
-            purchaseAmount: (float) ($data['purchase_amount'] ?? 0),
-            stampsCount: (int) ($data['stamps_count'] ?? 1),
-            branch: $branch,
-            staff: $staff,
-            note: $data['note'] ?? null,
-        );
+        try {
+            $result = $this->loyaltyEngine->recordVisitAndEarn(
+                $pass,
+                purchaseAmount: (float) ($data['purchase_amount'] ?? 0),
+                stampsCount: (int) ($data['stamps_count'] ?? 1),
+                branch: $branch,
+                staff: $staff,
+                note: $data['note'] ?? null,
+                idempotencyKey: $data['idempotency_key'],
+            );
+        } catch (IdempotencyKeyConflictException $exception) {
+            return response()->json(['message' => $exception->getMessage()], 409);
+        }
 
         $pass->refresh()->load(['customer', 'program']);
 
         return response()->json([
-            'message' => 'تم تسجيل الزيارة وتحديث الكارت بنجاح!',
+            'message' => $result['duplicate']
+                ? 'تم تسجيل هذه العملية من قبل؛ لم يتم إضافة الرصيد مرة أخرى.'
+                : 'تم تسجيل الزيارة وتحديث الكارت بنجاح!',
             'referral_triggered' => $result['referral_triggered'],
             'pass' => [
                 'serial_number' => $pass->serial_number,
@@ -220,6 +262,11 @@ class CashierController extends Controller
 
     public function redeem(Request $request, Merchant $merchant): JsonResponse
     {
+        $merchant->enforceExpiredSubscription();
+        if (! $merchant->is_active) {
+            return response()->json(['message' => 'حساب المتجر غير نشط حالياً.'], 403);
+        }
+
         $staff = $this->authenticatedStaff($request, $merchant);
         if (! $staff) {
             return response()->json(['message' => 'يرجى تسجيل الدخول برمز الكاشير أولاً.'], 401);
@@ -227,6 +274,7 @@ class CashierController extends Controller
 
         $data = $request->validate([
             'serial_number' => ['required', 'string'],
+            'idempotency_key' => ['required', 'uuid'],
             'cashback_amount' => ['nullable', 'numeric', 'min:0.01'],
             'branch_id' => ['nullable', 'integer'],
             'note' => ['nullable', 'string', 'max:255'],
@@ -239,21 +287,26 @@ class CashierController extends Controller
         $branch = $this->authorizedBranch($merchant, $staff, $data['branch_id'] ?? null);
 
         try {
-            $this->loyaltyEngine->redeemReward(
+            $transaction = $this->loyaltyEngine->redeemReward(
                 $pass,
                 branch: $branch,
                 staff: $staff,
                 cashbackAmount: isset($data['cashback_amount']) ? (float) $data['cashback_amount'] : null,
                 note: $data['note'] ?? null,
+                idempotencyKey: $data['idempotency_key'],
             );
-        } catch (InvalidArgumentException $e) {
-            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (IdempotencyKeyConflictException $exception) {
+            return response()->json(['message' => $exception->getMessage()], 409);
+        } catch (InvalidArgumentException $exception) {
+            return response()->json(['message' => $exception->getMessage()], 422);
         }
 
         $pass->refresh()->load(['customer', 'program']);
 
         return response()->json([
-            'message' => 'تم صرف المكافأة بنجاح!',
+            'message' => $transaction->getAttribute('idempotent_replay')
+                ? 'تم تأكيد العملية السابقة؛ لم يتم صرف المكافأة مرة أخرى.'
+                : 'تم صرف المكافأة بنجاح!',
             'pass' => [
                 'serial_number' => $pass->serial_number,
                 'stamps_balance' => $pass->stamps_balance,

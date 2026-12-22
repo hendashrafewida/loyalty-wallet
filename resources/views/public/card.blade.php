@@ -133,9 +133,14 @@
                 </a>
             @else
                 <div class="rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs leading-relaxed text-slate-300">
-                    Apple Wallet غير مفعّلة بعد. يلزم إعداد شهادة Apple Pass Type وملف WWDR صالحين.
+                    Apple Wallet هتبقي متاحة قريباً جداً.
                 </div>
             @endif
+
+            <a href="{{ session()->has('customer_email') ? route('customer.cards') : route('customer.login') }}"
+               class="block rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-4 py-3 text-center text-xs font-bold text-indigo-200 transition hover:bg-indigo-500/20">
+                استعادة كل كروتك من رابط شخصي آمن عبر البريد الإلكتروني
+            </a>
 
             @if($merchant->hasGoogleProductionCredentials())
                 <a href="{{ route('public.card.google', $pass->public_token) }}"
@@ -288,7 +293,7 @@ function locationAlerts() {
                     icon: '/favicon.ico',
                     badge: '/favicon.ico',
                     tag: 'walaapass-test-{{ $pass->serial_number }}',
-                    data: { url: @js(route('public.card.show', $pass->public_token)) }
+                    data: { url: @js($pass->publicCardUrl()) }
                 });
                 this.status = 'تم إرسال إشعار التجربة إلى جهازك.';
             } catch (error) {
@@ -328,7 +333,7 @@ function locationAlerts() {
                             body: branch.message,
                             icon: '/favicon.ico',
                             tag: key,
-                            data: { url: @js(route('public.card.show', $pass->public_token)) }
+                            data: { url: @js($pass->publicCardUrl()) }
                         });
                         localStorage.setItem(key, String(Date.now()));
                     }
@@ -350,11 +355,10 @@ function locationAlerts() {
 
                 this.watchId = navigator.geolocation.watchPosition(
                     (position) => {
+                        this.watching = true;
                         notifyNearbyBranches(position).catch(() => {
                             this.status = 'تعذر عرض التنبيه. تحققي من إعدادات الإشعارات في المتصفح.';
                         });
-                        this.status = 'تم تفعيل التنبيه أثناء بقاء صفحة الكارت مفتوحة.';
-                        this.watching = true;
                     },
                     (error) => {
                         this.status = error.code === error.PERMISSION_DENIED

@@ -13,15 +13,16 @@
 <div class="grid lg:grid-cols-12 gap-6"
      x-data="{
         platform: 'apple',
-        type: '{{ old('type', $program->type) }}',
-        name: '{{ old('name', $program->name) }}',
+        type: @js(old('type', $program->type)),
+        name: @js(old('name', $program->name)),
         stampsRequired: {{ (int) old('stamps_required', $program->stamps_required) }},
-        stampIcon: '{{ old('stamp_icon', $program->stamp_icon) }}',
-        rewardTitle: '{{ old('reward_title', $program->reward_title) }}',
-        bgColor: '{{ old('bg_color', $program->bg_color ?: '#1E1B4B') }}',
-        fgColor: '{{ old('fg_color', $program->fg_color ?: '#FFFFFF') }}',
-        labelColor: '{{ old('label_color', $program->label_color ?: '#C7D2FE') }}',
-        promoHeadline: '{{ old('promo_headline', $program->promo_headline) }}',
+        stampIcon: @js(old('stamp_icon', $program->stamp_icon)),
+        rewardTitle: @js(old('reward_title', $program->reward_title)),
+        bgColor: @js(old('bg_color', $program->bg_color ?: '#1E1B4B')),
+        fgColor: @js(old('fg_color', $program->fg_color ?: '#FFFFFF')),
+        labelColor: @js(old('label_color', $program->label_color ?: '#C7D2FE')),
+        promoHeadline: @js(old('promo_headline', $program->promo_headline)),
+        tiers: @js(old('tiers', $program->defaultTiers())),
         emoji() {
             const map = { coffee: '☕', burger: '🍔', pizza: '🍕', scissors: '✂️', star: '⭐', gift: '🎁' };
             return map[this.stampIcon] || '✨';
@@ -107,6 +108,26 @@
             <div>
                 <label class="block text-xs font-bold text-slate-600 mb-1">انتهاء النقاط (أيام - اختياري)</label>
                 <input type="number" name="points_expiry_days" value="{{ old('points_expiry_days', $program->points_expiry_days) }}" placeholder="مثال: 90" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm">
+            </div>
+        </div>
+
+        {{-- Membership Tiers --}}
+        <div x-show="type === 'membership'" x-cloak class="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
+            <div class="flex items-center justify-between">
+                <span class="text-xs font-extrabold text-indigo-900">مستويات العضوية (VIP Tiers)</span>
+                <button type="button" @click="tiers.push({ name: 'مستوى جديد', min_points: 2000, perk: '' })" class="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white">
+                    + إضافة مستوى
+                </button>
+            </div>
+            <div class="space-y-2">
+                <template x-for="(tier, idx) in tiers" :key="idx">
+                    <div class="grid sm:grid-cols-12 gap-2 items-center">
+                        <input type="text" :name="`tiers[${idx}][name]`" x-model="tier.name" placeholder="اسم المستوى" class="sm:col-span-4 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+                        <input type="number" min="0" :name="`tiers[${idx}][min_points]`" x-model.number="tier.min_points" placeholder="أقل نقاط" class="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" dir="ltr">
+                        <input type="text" :name="`tiers[${idx}][perk]`" x-model="tier.perk" placeholder="الميزة" class="sm:col-span-4 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+                        <button type="button" x-show="tiers.length > 1" @click="tiers.splice(idx, 1)" class="sm:col-span-1 text-xs font-bold text-rose-600">✕</button>
+                    </div>
+                </template>
             </div>
         </div>
 

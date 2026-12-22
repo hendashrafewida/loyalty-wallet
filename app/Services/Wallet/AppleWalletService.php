@@ -20,20 +20,23 @@ class AppleWalletService
         $program = $pass->program;
         $customer = $pass->customer;
 
-        $passTypeId = $merchant->apple_pass_type_id ?: config('wallet.apple.pass_type_identifier');
-        $teamId = $merchant->apple_team_id ?: config('wallet.apple.team_identifier');
+        $passTypeId = $merchant->resolvedApplePassTypeId();
+        $teamId = $merchant->resolvedAppleTeamId();
 
-        $locations = $merchant->branches
+        $activeBranches = $merchant->branches
             ->where('is_active', true)
-            ->take((int) config('wallet.apple.max_locations', 10))
-            ->map(fn ($branch) => array_filter([
+            ->take((int) config('wallet.apple.max_locations', 10));
+
+        $locations = $activeBranches
+            ->map(fn ($branch) => [
                 'latitude' => (float) $branch->latitude,
                 'longitude' => (float) $branch->longitude,
                 'relevantText' => $branch->relevant_text,
-                'maxDistance' => $branch->geofence_radius ?: null,
-            ], fn ($v) => $v !== null))
+            ])
             ->values()
             ->all();
+
+        $maxDistance = (int) $activeBranches->max('geofence_radius');
 
         $primaryField = $this->buildPrimaryField($pass, $program);
         $secondaryFields = $this->buildSecondaryFields($pass, $program);
@@ -71,7 +74,7 @@ class AppleWalletService
             [
                 'key' => 'customer_web_card',
                 'label' => 'فتح الكارت على الويب',
-                'value' => url("/card/{$pass->serial_number}"),
+                'value' => $pass->publicCardUrl(),
             ],
         ];
 
@@ -103,7 +106,7 @@ class AppleWalletService
             ];
         }
 
-        return [
+        $payload = [
             'formatVersion' => 1,
             'passTypeIdentifier' => $passTypeId,
             'serialNumber' => $pass->serial_number,
@@ -146,6 +149,12 @@ class AppleWalletService
                 'backFields' => $backFields,
             ],
         ];
+
+        if ($locations !== [] && $maxDistance > 0) {
+            $payload['maxDistance'] = $maxDistance;
+        }
+
+        return $payload;
     }
 
     /**
@@ -167,92 +176,123 @@ class AppleWalletService
 
         $program = $pass->program;
 
-        $tempDir = storage_path('app/wallet/tmp/'.$pass->serial_number.'_'.uniqid());
+        $tempDir = storage_path('app/wallet/tmp/'.$pass->serial_number.'_'.uniqid('', true));
         if (! is_dir($tempDir)) {
             mkdir($tempDir, 0775, true);
         }
 
-        $passJson = json_encode(
-            $this->buildPassPayload($pass),
-            JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
-        );
-        file_put_contents($tempDir.'/pass.json', $passJson);
+        try {
+            $passJson = json_encode(
+                $this->buildPassPayload($pass),
+                JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
+            );
+            file_put_contents($tempDir.'/pass.json', $passJson);
 
-        // Prepare required PassKit images (icon, logo, optional strip)
-        [$r, $g, $b] = $this->hexToRgbComponents($program->bg_color ?: '#1E1B4B');
-        $this->writePngAsset($tempDir.'/icon.png', 29, 29, $r, $g, $b);
-        $this->writePngAsset($tempDir.'/icon@2x.png', 58, 58, $r, $g, $b);
+            // Prepare genuine PassKit PNG assets (icon, logo, optional strip)
+            [$r, $g, $b] = $this->hexToRgbComponents($program->bg_color ?: '#1E1B4B');
+            $logoFull = ($merchant->logo_path && Storage::disk('public')->exists($merchant->logo_path))
+                ? Storage::disk('public')->path($merchant->logo_path)
+                : null;
 
-        if ($merchant->logo_path && Storage::disk('public')->exists($merchant->logo_path)) {
-            $logoFull = Storage::disk('public')->path($merchant->logo_path);
-            @copy($logoFull, $tempDir.'/logo.png');
-            @copy($logoFull, $tempDir.'/logo@2x.png');
-        } else {
-            $this->writePngAsset($tempDir.'/logo.png', 160, 50, $r, $g, $b);
-            $this->writePngAsset($tempDir.'/logo@2x.png', 320, 100, $r, $g, $b);
-        }
-
-        if ($program->strip_image_path && Storage::disk('public')->exists($program->strip_image_path)) {
-            $stripFull = Storage::disk('public')->path($program->strip_image_path);
-            @copy($stripFull, $tempDir.'/strip.png');
-            @copy($stripFull, $tempDir.'/strip@2x.png');
-        }
-
-        // Build manifest.json (SHA-1 hash of every asset)
-        $manifest = [];
-        foreach (scandir($tempDir) as $file) {
-            if ($file === '.' || $file === '..') {
-                continue;
+            if ($logoFull !== null && $this->writeResizedPng($logoFull, $tempDir.'/icon.png', 29, 29, cover: true)) {
+                $this->writeResizedPng($logoFull, $tempDir.'/icon@2x.png', 58, 58, cover: true);
+                $this->writeResizedPng($logoFull, $tempDir.'/icon@3x.png', 87, 87, cover: true);
+            } else {
+                $this->writePngAsset($tempDir.'/icon.png', 29, 29, $r, $g, $b);
+                $this->writePngAsset($tempDir.'/icon@2x.png', 58, 58, $r, $g, $b);
+                $this->writePngAsset($tempDir.'/icon@3x.png', 87, 87, $r, $g, $b);
             }
-            $manifest[$file] = sha1_file($tempDir.'/'.$file);
-        }
-        $manifestPath = $tempDir.'/manifest.json';
-        file_put_contents($manifestPath, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
 
-        // Sign manifest.json -> signature
-        $signaturePath = $tempDir.'/signature';
-        $this->signManifestWithOpenSsl($merchant, $manifestPath, $signaturePath);
-
-        $outDir = storage_path('app/wallet/pkpass');
-        if (! is_dir($outDir)) {
-            mkdir($outDir, 0775, true);
-        }
-        $pkpassPath = $outDir.'/'.$pass->serial_number.'.pkpass';
-
-        $zip = new ZipArchive;
-        if ($zip->open($pkpassPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-            throw new RuntimeException('Unable to create .pkpass zip archive.');
-        }
-
-        foreach (scandir($tempDir) as $file) {
-            if ($file === '.' || $file === '..') {
-                continue;
+            if ($logoFull !== null && $this->writeResizedPng($logoFull, $tempDir.'/logo.png', 160, 50, cover: false)) {
+                $this->writeResizedPng($logoFull, $tempDir.'/logo@2x.png', 320, 100, cover: false);
+            } else {
+                $this->writePngAsset($tempDir.'/logo.png', 160, 50, $r, $g, $b);
+                $this->writePngAsset($tempDir.'/logo@2x.png', 320, 100, $r, $g, $b);
             }
-            $zip->addFile($tempDir.'/'.$file, $file);
-        }
-        $zip->close();
 
-        // Cleanup temporary directory
-        foreach (scandir($tempDir) as $file) {
-            if ($file !== '.' && $file !== '..') {
-                @unlink($tempDir.'/'.$file);
+            if ($program->strip_image_path && Storage::disk('public')->exists($program->strip_image_path)) {
+                $stripFull = Storage::disk('public')->path($program->strip_image_path);
+                if ($this->writeResizedPng($stripFull, $tempDir.'/strip.png', 375, 123, cover: true)) {
+                    $this->writeResizedPng($stripFull, $tempDir.'/strip@2x.png', 750, 246, cover: true);
+                }
             }
-        }
-        @rmdir($tempDir);
 
-        return $pkpassPath;
+            // Build manifest.json (SHA-1 hash of every asset)
+            $manifest = [];
+            foreach (scandir($tempDir) as $file) {
+                if ($file === '.' || $file === '..') {
+                    continue;
+                }
+                $manifest[$file] = sha1_file($tempDir.'/'.$file);
+            }
+            $manifestPath = $tempDir.'/manifest.json';
+            file_put_contents($manifestPath, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+
+            // Sign manifest.json -> detached PKCS#7/CMS DER signature
+            $signaturePath = $tempDir.'/signature';
+            $this->signManifestWithOpenSsl($merchant, $manifestPath, $signaturePath);
+
+            $outDir = storage_path('app/wallet/pkpass');
+            if (! is_dir($outDir)) {
+                mkdir($outDir, 0775, true);
+            }
+            $pkpassPath = $outDir.'/'.$pass->serial_number.'.pkpass';
+            $pkpassTmp = $outDir.'/'.$pass->serial_number.'.'.uniqid('', true).'.tmp';
+
+            $zip = new ZipArchive;
+            if ($zip->open($pkpassTmp, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+                throw new RuntimeException('Unable to create .pkpass zip archive.');
+            }
+
+            foreach (scandir($tempDir) as $file) {
+                if ($file === '.' || $file === '..') {
+                    continue;
+                }
+                $zip->addFile($tempDir.'/'.$file, $file);
+            }
+            $zip->close();
+
+            if (! @rename($pkpassTmp, $pkpassPath)) {
+                @unlink($pkpassTmp);
+                throw new RuntimeException('Unable to finalize .pkpass archive.');
+            }
+
+            return $pkpassPath;
+        } finally {
+            foreach (scandir($tempDir) ?: [] as $file) {
+                if ($file !== '.' && $file !== '..') {
+                    @unlink($tempDir.'/'.$file);
+                }
+            }
+            @rmdir($tempDir);
+        }
     }
 
     private function signManifestWithOpenSsl($merchant, string $manifestPath, string $signaturePath): void
     {
-        $certPath = $merchant->apple_cert_path ?: config('wallet.apple.cert_path');
+        $certPath = $merchant->resolvedAppleCertPath();
         $certPassword = $merchant->apple_cert_password ?: config('wallet.apple.cert_password');
-        $wwdrPath = $merchant->apple_wwdr_path ?: config('wallet.apple.wwdr_path');
+        $wwdrPath = $merchant->resolvedAppleWwdrPath();
 
-        $p12Contents = file_get_contents($certPath);
+        if ($certPath === null || $wwdrPath === null) {
+            throw new RuntimeException('Apple Wallet certificate paths could not be resolved.');
+        }
+
+        $p12Contents = (string) file_get_contents($certPath);
         $certs = [];
-        if (! openssl_pkcs12_read($p12Contents, $certs, (string) $certPassword)) {
+        if (! openssl_pkcs12_read($p12Contents, $certs, (string) $certPassword) || empty($certs['cert']) || empty($certs['pkey'])) {
             throw new RuntimeException('Failed to read Apple Pass Type .p12 certificate.');
+        }
+
+        $wwdrRaw = (string) file_get_contents($wwdrPath);
+        $wwdrPemPath = $manifestPath.'.wwdr.pem';
+        if (str_contains($wwdrRaw, '-----BEGIN CERTIFICATE-----')) {
+            file_put_contents($wwdrPemPath, $wwdrRaw);
+        } else {
+            file_put_contents(
+                $wwdrPemPath,
+                "-----BEGIN CERTIFICATE-----\n".chunk_split(base64_encode($wwdrRaw), 64, "\n")."-----END CERTIFICATE-----\n"
+            );
         }
 
         $pemCertPath = $manifestPath.'.cert.pem';
@@ -262,37 +302,110 @@ class AppleWalletService
         file_put_contents($pemCertPath, $certs['cert']);
         file_put_contents($pemKeyPath, $certs['pkey']);
 
-        $signed = openssl_pkcs7_sign(
-            $manifestPath,
-            $signedMimePath,
-            'file://'.$pemCertPath,
-            ['file://'.$pemKeyPath, (string) $certPassword],
-            [],
-            PKCS7_BINARY | PKCS7_DETACHED,
-            $wwdrPath
-        );
+        try {
+            if (function_exists('openssl_cms_sign') && defined('OPENSSL_ENCODING_DER')) {
+                $signed = openssl_cms_sign(
+                    $manifestPath,
+                    $signaturePath,
+                    'file://'.$pemCertPath,
+                    'file://'.$pemKeyPath,
+                    null,
+                    OPENSSL_CMS_BINARY | OPENSSL_CMS_DETACHED,
+                    OPENSSL_ENCODING_DER,
+                    $wwdrPemPath
+                );
 
-        @unlink($pemCertPath);
-        @unlink($pemKeyPath);
+                if (! $signed || ! is_file($signaturePath) || filesize($signaturePath) < 64) {
+                    throw new RuntimeException('OpenSSL CMS signing failed for Apple Wallet manifest.');
+                }
 
-        if (! $signed || ! file_exists($signedMimePath)) {
-            throw new RuntimeException('OpenSSL PKCS#7 signing failed for Apple Wallet manifest.');
+                return;
+            }
+
+            $signed = openssl_pkcs7_sign(
+                $manifestPath,
+                $signedMimePath,
+                'file://'.$pemCertPath,
+                'file://'.$pemKeyPath,
+                [],
+                PKCS7_BINARY | PKCS7_DETACHED,
+                $wwdrPemPath
+            );
+
+            if (! $signed || ! file_exists($signedMimePath)) {
+                throw new RuntimeException('OpenSSL PKCS#7 signing failed for Apple Wallet manifest.');
+            }
+
+            $pem = (string) file_get_contents($signedMimePath);
+            if (! preg_match('/filename="smime\.p7s".*?\r?\n\r?\n([A-Za-z0-9+\/\r\n=]+)\r?\n--/s', $pem, $matches)) {
+                throw new RuntimeException('Unable to extract DER signature from S/MIME envelope.');
+            }
+
+            $der = base64_decode(preg_replace('/\s+/', '', $matches[1]), true);
+            if ($der === false || strlen($der) < 64) {
+                throw new RuntimeException('Invalid DER signature generated for Apple Wallet manifest.');
+            }
+
+            file_put_contents($signaturePath, $der);
+        } finally {
+            @unlink($pemCertPath);
+            @unlink($pemKeyPath);
+            @unlink($wwdrPemPath);
+            @unlink($signedMimePath);
+        }
+    }
+
+    private function writeResizedPng(string $sourcePath, string $destPath, int $targetW, int $targetH, bool $cover): bool
+    {
+        if (! function_exists('imagecreatefromstring') || ! function_exists('imagecreatetruecolor')) {
+            return false;
         }
 
-        $pem = file_get_contents($signedMimePath);
-        @unlink($signedMimePath);
-
-        // Extract DER payload from S/MIME envelope
-        $begin = "Content-Disposition: attachment; filename=\"smime.p7s\"\r\n\r\n";
-        $parts = explode($begin, $pem);
-        if (count($parts) < 2) {
-            $begin = "Content-Disposition: attachment; filename=\"smime.p7s\"\n\n";
-            $parts = explode($begin, $pem);
+        $raw = @file_get_contents($sourcePath);
+        if ($raw === false) {
+            return false;
         }
-        $end = explode("\n--", $parts[1] ?? '');
-        $der = base64_decode(trim($end[0] ?? ''));
 
-        file_put_contents($signaturePath, $der);
+        $src = @imagecreatefromstring($raw);
+        if ($src === false) {
+            return false;
+        }
+
+        $srcW = imagesx($src);
+        $srcH = imagesy($src);
+        if ($srcW <= 0 || $srcH <= 0) {
+            imagedestroy($src);
+
+            return false;
+        }
+
+        $canvas = imagecreatetruecolor($targetW, $targetH);
+        imagealphablending($canvas, false);
+        imagesavealpha($canvas, true);
+        $transparent = imagecolorallocatealpha($canvas, 0, 0, 0, 127);
+        imagefilledrectangle($canvas, 0, 0, $targetW, $targetH, $transparent);
+
+        if ($cover) {
+            $scale = max($targetW / $srcW, $targetH / $srcH);
+            $cropW = (int) round($targetW / $scale);
+            $cropH = (int) round($targetH / $scale);
+            $srcX = max(0, (int) floor(($srcW - $cropW) / 2));
+            $srcY = max(0, (int) floor(($srcH - $cropH) / 2));
+            imagecopyresampled($canvas, $src, 0, 0, $srcX, $srcY, $targetW, $targetH, max(1, $cropW), max(1, $cropH));
+        } else {
+            $scale = min($targetW / $srcW, $targetH / $srcH);
+            $dstW = max(1, (int) round($srcW * $scale));
+            $dstH = max(1, (int) round($srcH * $scale));
+            $dstX = (int) floor(($targetW - $dstW) / 2);
+            $dstY = (int) floor(($targetH - $dstH) / 2);
+            imagecopyresampled($canvas, $src, $dstX, $dstY, 0, 0, $dstW, $dstH, $srcW, $srcH);
+        }
+
+        $saved = imagepng($canvas, $destPath);
+        imagedestroy($canvas);
+        imagedestroy($src);
+
+        return $saved;
     }
 
     private function buildPrimaryField(CustomerPass $pass, LoyaltyProgram $program): array

@@ -108,18 +108,21 @@ class AppleWalletWebServiceController extends Controller
         }
 
         $updatedSerials = [];
-        $latestTag = '';
+        $latestTag = 0;
+        $sinceTag = is_numeric($since) ? (int) $since : null;
 
         foreach ($registrations as $reg) {
             $pass = $reg->pass;
             if (! $pass) {
                 continue;
             }
-            if ($since === null || $pass->last_updated_tag > $since) {
+
+            $passTag = is_numeric($pass->last_updated_tag) ? (int) $pass->last_updated_tag : 0;
+            if ($sinceTag === null || $passTag > $sinceTag) {
                 $updatedSerials[] = $pass->serial_number;
             }
-            if ($pass->last_updated_tag > $latestTag) {
-                $latestTag = $pass->last_updated_tag;
+            if ($passTag > $latestTag) {
+                $latestTag = $passTag;
             }
         }
 
@@ -129,7 +132,7 @@ class AppleWalletWebServiceController extends Controller
 
         return response()->json([
             'serialNumbers' => array_values(array_unique($updatedSerials)),
-            'lastUpdated' => $latestTag,
+            'lastUpdated' => (string) $latestTag,
         ], 200);
     }
 
@@ -147,15 +150,25 @@ class AppleWalletWebServiceController extends Controller
         }
 
         $pass->loadMissing('merchant');
+        if ($pass->merchant->resolvedApplePassTypeId() !== $passTypeIdentifier) {
+            return response('', 401);
+        }
+
         if (! $pass->merchant->hasAppleProductionCredentials()) {
             return response('Apple Wallet signing is not configured.', 503);
+        }
+
+        $lastModifiedTimestamp = $pass->updated_at?->timestamp ?? time();
+        $ifModifiedSince = $request->header('If-Modified-Since');
+        if (is_string($ifModifiedSince) && strtotime($ifModifiedSince) !== false && strtotime($ifModifiedSince) >= $lastModifiedTimestamp) {
+            return response('', 304);
         }
 
         $pkpassPath = $this->appleWallet->createPkpassFile($pass);
 
         return response()->download($pkpassPath, "{$pass->serial_number}.pkpass", [
             'Content-Type' => 'application/vnd.apple.pkpass',
-            'Last-Modified' => gmdate('D, d M Y H:i:s', $pass->updated_at?->timestamp ?? time()).' GMT',
+            'Last-Modified' => gmdate('D, d M Y H:i:s', $lastModifiedTimestamp).' GMT',
         ]);
     }
 

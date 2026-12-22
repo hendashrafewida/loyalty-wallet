@@ -3,8 +3,10 @@
 namespace Tests\Feature;
 
 use App\Models\Automation;
+use App\Models\Customer;
 use App\Models\Merchant;
 use App\Models\Plan;
+use App\Models\StaffMember;
 use App\Models\User;
 use App\Services\Loyalty\AutomationService;
 use App\Services\Loyalty\LoyaltyEngineService;
@@ -91,7 +93,8 @@ class MerchantDashboardTest extends TestCase
             ->assertOk()
             ->assertSee('تجربة مجانية لمدة 14 يومًا')
             ->assertDontSee('name="plan_id"', false)
-            ->assertSee('https://wa.me/201027116254');
+            ->assertDontSee('https://wa.me/201027116254')
+            ->assertDontSee('التسجيل يمنحك تجربة مجانية فقط');
 
         $response = $this->post(route('register.post'), [
             'owner_name' => 'صاحب المتجر',
@@ -138,6 +141,7 @@ class MerchantDashboardTest extends TestCase
 
         $merchant = Merchant::where('email', 'moka@test.com')->firstOrFail();
         $res->assertRedirect(route('merchant.login', $merchant->slug));
+        $this->assertSame(0, StaffMember::where('merchant_id', $merchant->id)->count());
 
         $this->post(route('merchant.login.post', $merchant->slug), [
             'email' => 'moka@test.com',
@@ -150,7 +154,10 @@ class MerchantDashboardTest extends TestCase
         $this->get(route('merchant.branches.index'))->assertOk()->assertSee('الفرع الرئيسي');
         $this->get(route('merchant.automations.index'))->assertOk()->assertSee('اختيار مكافأة عيد الميلاد');
         $this->get(route('merchant.customers.index'))->assertOk();
-        $this->get(route('merchant.staff.index'))->assertOk()->assertSee('كاشير 1')->assertSee('تغيير الرمز');
+        $this->get(route('merchant.staff.index'))->assertOk()->assertSee('إضافة كاشير جديد');
+        $this->get(route('cashier.index', $merchant->slug))
+            ->assertOk()
+            ->assertSee('لم يتم إعداد فريق الكاشير');
         $this->get(route('merchant.settings.edit'))->assertOk();
 
         // Update card designer
@@ -248,6 +255,62 @@ class MerchantDashboardTest extends TestCase
         $vipPass = $engine->registerCustomerAndIssuePass($merchant, ['name' => 'B', 'phone' => '01000000002']);
         $engine->recordVisitAndEarn($vipPass, purchaseAmount: 1600);
         $this->assertSame('ذهبي', $vipPass->fresh()->tier_name);
+    }
+
+    public function test_merchant_can_assign_a_customer_email_but_other_tenants_cannot(): void
+    {
+        $plan = Plan::create(['name' => 'CRM Plan', 'slug' => 'crm-plan']);
+        $merchant = Merchant::create([
+            'plan_id' => $plan->id,
+            'name' => 'متجر العميل',
+            'slug' => 'crm-customer-shop',
+            'is_active' => true,
+        ]);
+        $otherMerchant = Merchant::create([
+            'plan_id' => $plan->id,
+            'name' => 'متجر آخر',
+            'slug' => 'crm-other-shop',
+            'is_active' => true,
+        ]);
+        $owner = User::create([
+            'name' => 'مالك المتجر',
+            'email' => 'crm-owner@example.test',
+            'password' => 'secret123',
+            'role' => 'merchant_owner',
+            'merchant_id' => $merchant->id,
+        ]);
+        $otherOwner = User::create([
+            'name' => 'مالك آخر',
+            'email' => 'crm-other-owner@example.test',
+            'password' => 'secret123',
+            'role' => 'merchant_owner',
+            'merchant_id' => $otherMerchant->id,
+        ]);
+        $customer = Customer::create([
+            'merchant_id' => $merchant->id,
+            'name' => 'عميلة قديمة',
+            'phone' => '01055556666',
+            'referral_code' => 'CRM12345',
+            'email' => 'old-customer@example.test',
+            'email_verified_at' => now(),
+        ]);
+
+        $this->actingAs($owner)
+            ->put(route('merchant.customers.email.update', $customer), [
+                'email' => 'customer@example.test',
+            ])
+            ->assertRedirect();
+
+        $this->assertSame('customer@example.test', $customer->fresh()->email);
+        $this->assertNull($customer->fresh()->email_verified_at);
+
+        $this->actingAs($otherOwner)
+            ->put(route('merchant.customers.email.update', $customer), [
+                'email' => 'attacker@example.test',
+            ])
+            ->assertNotFound();
+
+        $this->assertSame('customer@example.test', $customer->fresh()->email);
     }
 
     public function test_owner_can_save_one_automatic_birthday_reward_and_prevent_duplicate_grants(): void

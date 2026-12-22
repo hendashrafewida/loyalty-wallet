@@ -32,13 +32,21 @@
         @endif
     </div>
 
-    @if(! $staff)
+    @if(! $staff && ! $hasActiveStaff)
+        <section class="rounded-3xl border border-amber-400/30 bg-amber-400/10 p-6 text-center">
+            <div class="text-3xl">👥</div>
+            <h2 class="mt-3 text-lg font-extrabold text-amber-100">لم يتم إعداد فريق الكاشير</h2>
+            <p class="mt-2 text-sm leading-relaxed text-amber-100/80">
+                يجب على مدير المتجر إضافة موظف وتعيين اسم مستخدم وكلمة مرور ورمز PIN قبل استخدام شاشة المسح.
+            </p>
+        </section>
+    @elseif(! $staff)
         {{-- PIN Login Screen --}}
         <div class="rounded-3xl bg-slate-900 border border-slate-800 p-7 space-y-5 text-center">
             <div class="text-4xl">🔐</div>
             <div>
-                <h2 class="text-xl font-extrabold">أدخل رمز PIN للكاشير</h2>
-                <p class="text-xs text-slate-400 mt-1">مطلوب للتحقق ومنع التلاعب بالأختام والنقاط (للتجربة: 1234)</p>
+                <h2 class="text-xl font-extrabold">تسجيل دخول الكاشير</h2>
+                <p class="text-xs text-slate-400 mt-1">استخدمي بيانات الموظف ورمز PIN المخصص لكِ.</p>
             </div>
             @if($errors->any())
                 <div class="rounded-xl bg-rose-500/15 border border-rose-500/30 p-3 text-xs text-rose-200">{{ $errors->first() }}</div>
@@ -51,9 +59,12 @@
                            class="w-full rounded-xl bg-slate-800 border border-slate-700 px-4 py-3 text-sm text-white">
                     <input type="password" name="password" required autocomplete="current-password" maxlength="100" dir="ltr" placeholder="كلمة المرور"
                            class="w-full rounded-xl bg-slate-800 border border-slate-700 px-4 py-3 text-sm text-white">
+                    <input type="password" name="pin" required autocomplete="current-password" maxlength="10" dir="ltr" placeholder="رمز PIN"
+                           class="w-full text-center tracking-[0.6em] text-2xl font-black rounded-2xl bg-slate-800 border border-slate-700 py-4 text-white">
+                @else
+                    <input type="password" name="pin" required autofocus maxlength="10" dir="ltr" placeholder="رمز PIN"
+                           class="w-full text-center tracking-[0.6em] text-2xl font-black rounded-2xl bg-slate-800 border border-slate-700 py-4 text-white">
                 @endif
-                <input type="password" name="pin" required autofocus maxlength="10" dir="ltr" placeholder="••••"
-                       class="w-full text-center tracking-[0.6em] text-2xl font-black rounded-2xl bg-slate-800 border border-slate-700 py-4 text-white">
                 <button type="submit" class="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-extrabold text-sm">
                     دخول لشاشة المسح
                 </button>
@@ -135,9 +146,14 @@
                             <input type="number" step="0.5" min="0" x-model="purchaseAmount" dir="ltr"
                                    class="w-full rounded-xl bg-slate-800 border border-slate-700 px-3.5 py-2.5 text-sm">
                         </div>
-                        <div>
+                        <div x-show="pass.program_type === 'stamps'">
                             <label class="block text-xs font-bold text-slate-400 mb-1">عدد الأختام (لبرامج الأختام)</label>
                             <input type="number" min="1" max="20" x-model="stampsCount" dir="ltr"
+                                   class="w-full rounded-xl bg-slate-800 border border-slate-700 px-3.5 py-2.5 text-sm">
+                        </div>
+                        <div x-show="pass.program_type === 'cashback'" x-cloak>
+                            <label class="block text-xs font-bold text-slate-400 mb-1">مبلغ صرف الكاش باك (ج.م)</label>
+                            <input type="number" step="0.01" min="0.01" :max="pass.cashback_balance" x-model="cashbackAmount" dir="ltr"
                                    class="w-full rounded-xl bg-slate-800 border border-slate-700 px-3.5 py-2.5 text-sm">
                         </div>
                     </div>
@@ -159,6 +175,15 @@
             <div class="rounded-3xl bg-slate-900 border border-slate-800 p-5 space-y-3">
                 <h3 class="text-sm font-extrabold">آخر العمليات</h3>
                 <div class="space-y-2 text-xs">
+                    <template x-for="tx in liveTransactions" :key="tx.id">
+                        <div class="flex items-center justify-between bg-slate-950 rounded-xl px-3.5 py-2.5 border border-emerald-500/30">
+                            <div>
+                                <span class="font-bold" x-text="tx.name"></span>
+                                <span class="text-emerald-400" x-text="` — ${tx.label}`"></span>
+                            </div>
+                            <span class="text-slate-500">الآن</span>
+                        </div>
+                    </template>
                     @forelse($recentTransactions as $tx)
                         <div class="flex items-center justify-between bg-slate-950 rounded-xl px-3.5 py-2.5 border border-slate-800">
                             <div>
@@ -168,7 +193,7 @@
                             <span class="text-slate-500">{{ $tx->created_at->diffForHumans() }}</span>
                         </div>
                     @empty
-                        <p class="text-slate-500">لا توجد عمليات مسجلة بعد.</p>
+                        <p x-show="liveTransactions.length === 0" class="text-slate-500">لا توجد عمليات مسجلة بعد.</p>
                     @endforelse
                 </div>
             </div>
@@ -187,6 +212,9 @@ function cashierConsole() {
         branchId: '{{ $staff->branch_id ?? $branches->first()?->id ?? '' }}',
         purchaseAmount: 100,
         stampsCount: 1,
+        cashbackAmount: '',
+        liveTransactions: [],
+        actionKeys: { earn: null, redeem: null },
         busy: false,
         feedback: '',
         feedbackOk: true,
@@ -219,63 +247,121 @@ function cashierConsole() {
             });
         },
 
+        async parseJsonSafely(res) {
+            try {
+                return await res.json();
+            } catch {
+                return { message: res.status === 419 ? 'انتهت الجلسة. يرجى إعادة تحميل الصفحة.' : 'حدث خطأ في الاتصال بالخادم.' };
+            }
+        },
+
         async lookup() {
             this.feedback = '';
-            const res = await fetch('{{ route('cashier.lookup', $merchant->slug) }}', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': this.csrf, 'Accept': 'application/json' },
-                body: JSON.stringify({ query: this.query })
-            });
-            const data = await res.json();
-            if (!res.ok) {
+            this.actionKeys = { earn: null, redeem: null };
+            try {
+                const res = await fetch('{{ route('cashier.lookup', $merchant->slug) }}', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': this.csrf, 'Accept': 'application/json' },
+                    body: JSON.stringify({ query: this.query })
+                });
+                const data = await this.parseJsonSafely(res);
+                if (!res.ok) {
+                    this.pass = null;
+                    this.feedback = data.message || 'حدث خطأ';
+                    this.feedbackOk = false;
+                    return;
+                }
+                this.pass = data.pass;
+                this.cashbackAmount = data.pass.cashback_balance > 0 ? String(data.pass.cashback_balance) : '';
+            } catch {
                 this.pass = null;
-                this.feedback = data.message || 'حدث خطأ';
+                this.feedback = 'تعذر الاتصال بالخادم. تحققي من الشبكة وأعيدي المحاولة.';
                 this.feedbackOk = false;
-                return;
             }
-            this.pass = data.pass;
         },
 
         async earn() {
-            if (!this.pass) return;
+            if (!this.pass || this.busy) return;
             this.busy = true;
-            const res = await fetch('{{ route('cashier.earn', $merchant->slug) }}', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': this.csrf, 'Accept': 'application/json' },
-                body: JSON.stringify({
-                    serial_number: this.pass.serial_number,
-                    purchase_amount: this.purchaseAmount,
-                    stamps_count: this.stampsCount,
-                    branch_id: this.branchId || null,
-                })
-            });
-            const data = await res.json();
-            this.busy = false;
-            this.feedbackOk = res.ok;
-            this.feedback = data.message + (data.referral_triggered ? ' (تم تفعيل مكافأة ترشيح الصديق 🎁)' : '');
-            if (res.ok && data.pass) {
-                Object.assign(this.pass, data.pass);
+            if (!this.actionKeys.earn) this.actionKeys.earn = this.newActionKey();
+            try {
+                const res = await fetch('{{ route('cashier.earn', $merchant->slug) }}', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': this.csrf, 'Accept': 'application/json' },
+                    body: JSON.stringify({
+                        serial_number: this.pass.serial_number,
+                        idempotency_key: this.actionKeys.earn,
+                        purchase_amount: this.purchaseAmount,
+                        stamps_count: this.stampsCount,
+                        branch_id: this.branchId || null,
+                    })
+                });
+                const data = await this.parseJsonSafely(res);
+                this.feedbackOk = res.ok;
+                this.feedback = (data.message || 'حدث خطأ') + (data.referral_triggered ? ' (تم تفعيل مكافأة ترشيح الصديق 🎁)' : '');
+                if (res.ok && data.pass) {
+                    Object.assign(this.pass, data.pass);
+                    this.cashbackAmount = this.pass.cashback_balance > 0 ? String(this.pass.cashback_balance) : '';
+                    this.liveTransactions.unshift({ id: Date.now() + Math.random(), name: this.pass.customer_name, label: 'إضافة رصيد' });
+                    this.actionKeys.earn = null;
+                } else if (res.status !== 409 && res.status < 500) {
+                    this.actionKeys.earn = null;
+                }
+            } catch {
+                this.feedbackOk = false;
+                this.feedback = 'تعذر الاتصال بالخادم. أعيدي المحاولة لتأكيد العملية بأمان.';
+            } finally {
+                this.busy = false;
             }
         },
 
         async redeem() {
-            if (!this.pass) return;
+            if (!this.pass || this.busy) return;
             this.busy = true;
-            const res = await fetch('{{ route('cashier.redeem', $merchant->slug) }}', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': this.csrf, 'Accept': 'application/json' },
-                body: JSON.stringify({
-                    serial_number: this.pass.serial_number,
-                    branch_id: this.branchId || null,
-                })
-            });
-            const data = await res.json();
-            this.busy = false;
-            this.feedbackOk = res.ok;
-            this.feedback = data.message;
-            if (res.ok && data.pass) {
-                Object.assign(this.pass, data.pass);
+            if (!this.actionKeys.redeem) this.actionKeys.redeem = this.newActionKey();
+            const payload = {
+                serial_number: this.pass.serial_number,
+                idempotency_key: this.actionKeys.redeem,
+                branch_id: this.branchId || null,
+            };
+            if (this.pass.program_type === 'cashback' && this.cashbackAmount) {
+                payload.cashback_amount = Number(this.cashbackAmount);
             }
+            try {
+                const res = await fetch('{{ route('cashier.redeem', $merchant->slug) }}', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': this.csrf, 'Accept': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await this.parseJsonSafely(res);
+                this.feedbackOk = res.ok;
+                this.feedback = data.message || 'حدث خطأ';
+                if (res.ok && data.pass) {
+                    Object.assign(this.pass, data.pass);
+                    this.cashbackAmount = this.pass.cashback_balance > 0 ? String(this.pass.cashback_balance) : '';
+                    this.liveTransactions.unshift({ id: Date.now() + Math.random(), name: this.pass.customer_name, label: 'استبدال مكافأة' });
+                    this.actionKeys.redeem = null;
+                } else if (res.status !== 409 && res.status < 500) {
+                    this.actionKeys.redeem = null;
+                }
+            } catch {
+                this.feedbackOk = false;
+                this.feedback = 'تعذر الاتصال بالخادم. أعيدي المحاولة لتأكيد العملية بأمان.';
+            } finally {
+                this.busy = false;
+            }
+        },
+
+        newActionKey() {
+            if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+                return window.crypto.randomUUID();
+            }
+            const bytes = new Uint8Array(16);
+            window.crypto.getRandomValues(bytes);
+            bytes[6] = (bytes[6] & 15) | 64;
+            bytes[8] = (bytes[8] & 63) | 128;
+            const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+            return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
         }
     };
 }

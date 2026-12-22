@@ -18,6 +18,7 @@ class PassTransaction extends Model
         'points_delta',
         'cashback_delta',
         'note',
+        'idempotency_key',
     ];
 
     protected function casts(): array

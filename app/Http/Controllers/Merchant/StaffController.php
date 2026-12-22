@@ -8,6 +8,7 @@ use App\Models\StaffMember;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class StaffController extends Controller
@@ -35,29 +36,30 @@ class StaffController extends Controller
 
         $data = $request->validate([
             'name' => ['required', 'string', 'max:100'],
-            'username' => ['required', 'string', 'min:4', 'max:100', 'alpha_dash', 'not_regex:/\s/'],
+            'username' => [
+                'required',
+                'string',
+                'min:4',
+                'max:100',
+                'regex:/^[A-Za-z0-9._-]+$/',
+                Rule::unique('staff_members', 'username')->where('merchant_id', $merchant->id),
+            ],
             'password' => ['required', 'string', 'min:8', 'max:100', 'confirmed'],
             'pin' => ['required', 'string', 'min:4', 'max:10'],
-            'branch_id' => ['nullable', 'integer'],
+            'branch_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('branches', 'id')->where('merchant_id', $merchant->id),
+            ],
             'role' => ['required', 'in:cashier,supervisor'],
         ]);
-
-        abort_if(
-            $merchant->staffMembers()->where('username', $data['username'])->exists(),
-            422,
-            'اسم المستخدم مستخدم بالفعل لهذا المكان.'
-        );
-
-        $branchId = $data['branch_id']
-            ? $merchant->branches()->where('id', $data['branch_id'])->value('id')
-            : null;
 
         $merchant->staffMembers()->create([
             'name' => $data['name'],
             'username' => $data['username'],
             'password_hash' => Hash::make($data['password']),
             'pin_hash' => Hash::make($data['pin']),
-            'branch_id' => $branchId,
+            'branch_id' => $data['branch_id'] ?? null,
             'role' => $data['role'],
             'is_active' => true,
         ]);
@@ -86,5 +88,32 @@ class StaffController extends Controller
         $staffMember->update(['pin_hash' => Hash::make($data['pin'])]);
 
         return back()->with('success', 'تم تغيير رمز دخول الكاشير بنجاح.');
+    }
+
+    public function updateCredentials(Request $request, StaffMember $staffMember): RedirectResponse
+    {
+        abort_unless($staffMember->merchant_id === $request->user()->merchant_id, 403);
+
+        $data = $request->validate([
+            'username' => [
+                'required',
+                'string',
+                'min:4',
+                'max:100',
+                'regex:/^[A-Za-z0-9._-]+$/',
+                Rule::unique('staff_members', 'username')
+                    ->where('merchant_id', $staffMember->merchant_id)
+                    ->ignore($staffMember->id),
+            ],
+            'password' => ['required', 'string', 'min:8', 'max:100', 'confirmed'],
+        ]);
+
+        $staffMember->update([
+            'username' => $data['username'],
+            'password_hash' => Hash::make($data['password']),
+            'must_change_password' => false,
+        ]);
+
+        return back()->with('success', 'تم تحديث بيانات دخول الكاشير.');
     }
 }

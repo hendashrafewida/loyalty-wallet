@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Str;
 
 class CustomerPass extends Model
 {
@@ -74,7 +75,19 @@ class CustomerPass extends Model
 
     public function touchUpdateTag(): void
     {
-        $this->last_updated_tag = (string) now()->timestamp.random_int(10, 99);
+        $candidate = (int) now()->getTimestampMs();
+        $current = is_numeric($this->last_updated_tag) ? (int) $this->last_updated_tag : 0;
+        $this->last_updated_tag = (string) max($current + 1, $candidate);
+    }
+
+    public function publicCardUrl(): string
+    {
+        $customerSlug = Str::slug($this->customer->name) ?: 'customer-'.$this->customer_id;
+
+        return route('public.card.named', [
+            'customerSlug' => $customerSlug,
+            'serial' => $this->public_token,
+        ]);
     }
 
     public function balanceLabel(): string

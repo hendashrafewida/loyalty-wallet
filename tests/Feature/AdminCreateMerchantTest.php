@@ -175,6 +175,11 @@ class AdminCreateMerchantTest extends TestCase
 
         $this->assertSame('active', $merchant->fresh()->subscription_status);
         $this->assertTrue((bool) $merchant->fresh()->is_active);
+
+        $this->actingAs($admin)
+            ->get(route('admin.dashboard'))
+            ->assertOk()
+            ->assertSee('تفعيل / تحديث الباقة');
     }
 
     public function test_expired_active_subscription_is_suspended_automatically(): void

@@ -77,6 +77,32 @@
                             </form>
                         </div>
 
+                        @if($s->must_change_password)
+                            <p role="alert" class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-800">
+                                كلمة المرور الافتراضية لهذا الحساب غير آمنة. حدّثيها قبل السماح للكاشير بتسجيل الدخول.
+                            </p>
+                        @elseif(! $s->username || ! $s->password_hash)
+                            <p role="alert" class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-800">
+                                هذا الحساب يعمل برمز PIN فقط. يرجى تعيين اسم مستخدم وكلمة مرور له أدناه لتفادي تعطّله مع الموظفين الجدد.
+                            </p>
+                        @endif
+                        <form method="POST" action="{{ route('merchant.staff.credentials.update', $s) }}" class="grid sm:grid-cols-3 items-end gap-2 rounded-xl bg-slate-50 p-3">
+                            @csrf
+                            @method('PUT')
+                            <div>
+                                <label class="mb-1 block text-[11px] font-bold text-slate-500">اسم المستخدم</label>
+                                <input type="text" name="username" required minlength="4" maxlength="100" value="{{ $s->username }}" autocomplete="username" dir="ltr" class="w-full rounded-lg border border-slate-300 px-3 py-2">
+                            </div>
+                            <div>
+                                <label class="mb-1 block text-[11px] font-bold text-slate-500">كلمة مرور جديدة</label>
+                                <input type="password" name="password" required minlength="8" maxlength="100" autocomplete="new-password" dir="ltr" class="w-full rounded-lg border border-slate-300 px-3 py-2">
+                            </div>
+                            <div class="flex gap-2">
+                                <input type="password" name="password_confirmation" required minlength="8" maxlength="100" autocomplete="new-password" dir="ltr" aria-label="تأكيد كلمة المرور" class="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2" placeholder="تأكيد كلمة المرور">
+                                <button type="submit" class="rounded-lg bg-indigo-600 px-3 py-2 font-bold text-white">تحديث الدخول</button>
+                            </div>
+                        </form>
+
                         <form method="POST" action="{{ route('merchant.staff.pin.update', $s) }}" class="flex flex-wrap items-end gap-2">
                             @csrf
                             @method('PUT')
