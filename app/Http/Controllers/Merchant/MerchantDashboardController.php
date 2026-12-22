@@ -6,10 +6,12 @@ use App\Http\Controllers\Controller;
 use App\Models\Customer;
 use App\Models\CustomerPass;
 use App\Models\Merchant;
+use App\Models\MerchantMonthlyUsage;
 use App\Models\NotificationLog;
 use App\Models\PassTransaction;
 use App\Services\Wallet\QrCodeService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
 class MerchantDashboardController extends Controller
@@ -33,10 +35,13 @@ class MerchantDashboardController extends Controller
 
         $totalPasses = CustomerPass::where('merchant_id', $merchant->id)->count();
         $totalVisits = PassTransaction::where('merchant_id', $merchant->id)->whereIn('type', ['earn_stamp', 'earn_points', 'earn_cashback'])->count();
-        $pushesThisMonth = NotificationLog::where('merchant_id', $merchant->id)->whereMonth('sent_at', now()->month)->count();
+        $pushesThisMonth = MerchantMonthlyUsage::query()
+            ->where('merchant_id', $merchant->id)
+            ->whereDate('period_start', now()->startOfMonth())
+            ->value('wallet_pushes_count') ?? 0;
 
         $platformBreakdown = CustomerPass::where('merchant_id', $merchant->id)
-            ->selectRaw('COALESCE(wallet_platform, "web") as platform, COUNT(*) as total')
+            ->selectRaw("COALESCE(wallet_platform, 'web') as platform, COUNT(*) as total")
             ->groupBy('platform')
             ->pluck('total', 'platform');
 
@@ -45,22 +50,30 @@ class MerchantDashboardController extends Controller
             ->take(5)
             ->get();
 
-        $branchStats = $merchant->branches->map(function ($branch) {
-            return [
-                'name' => $branch->name,
-                'visits' => PassTransaction::where('branch_id', $branch->id)->count(),
-                'is_active' => $branch->is_active,
-            ];
-        });
-
-        // Peak hours distribution (works across SQLite and MySQL)
-        $peakHours = array_fill(0, 24, 0);
-        PassTransaction::where('merchant_id', $merchant->id)
-            ->where('created_at', '>=', now()->subDays(30))
-            ->get(['created_at'])
-            ->each(function ($tx) use (&$peakHours) {
-                $peakHours[$tx->created_at->hour]++;
+        $branchStats = $merchant->branches()
+            ->withCount('transactions')
+            ->get()
+            ->map(function ($branch) {
+                return [
+                    'name' => $branch->name,
+                    'visits' => $branch->transactions_count,
+                    'is_active' => $branch->is_active,
+                ];
             });
+
+        $peakHours = array_fill(0, 24, 0);
+        $hourExpression = DB::connection()->getDriverName() === 'sqlite'
+            ? "CAST(strftime('%H', created_at) AS INTEGER)"
+            : 'HOUR(created_at)';
+        $hourlyTransactions = PassTransaction::query()
+            ->where('merchant_id', $merchant->id)
+            ->where('created_at', '>=', now()->subDays(30))
+            ->selectRaw("{$hourExpression} as hour, COUNT(*) as total")
+            ->groupBy('hour')
+            ->pluck('total', 'hour');
+        foreach ($hourlyTransactions as $hour => $total) {
+            $peakHours[(int) $hour] = (int) $total;
+        }
 
         $joinUrl = url("/join/{$merchant->slug}");
         $subscriptionNotifications = NotificationLog::where('merchant_id', $merchant->id)
@@ -90,11 +103,13 @@ class MerchantDashboardController extends Controller
     public function standee(Request $request): View
     {
         $merchant = $request->user()->merchant()->with('activeProgram')->firstOrFail();
+        $program = $merchant->activeProgram;
+        abort_unless($program, 404, 'لا يوجد برنامج ولاء نشط لهذا المتجر.');
         $joinUrl = url("/join/{$merchant->slug}");
 
         return view('merchant.standee', [
             'merchant' => $merchant,
-            'program' => $merchant->activeProgram,
+            'program' => $program,
             'joinUrl' => $joinUrl,
             'joinQrSvg' => $this->qrCode->svg($joinUrl, 10),
         ]);

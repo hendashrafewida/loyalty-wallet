@@ -13,6 +13,7 @@ class Customer extends Model
         'name',
         'phone',
         'email',
+        'email_verified_at',
         'birthday',
         'referral_code',
         'referred_by_customer_id',
@@ -27,6 +28,7 @@ class Customer extends Model
     {
         return [
             'birthday' => 'date',
+            'email_verified_at' => 'datetime',
             'referral_rewarded_at' => 'datetime',
             'last_visit_at' => 'datetime',
             'total_spent' => 'decimal:2',

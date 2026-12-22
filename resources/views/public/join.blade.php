@@ -57,7 +57,7 @@
     {{-- 10-Second Registration Form --}}
     <div class="rounded-3xl bg-slate-900 border border-slate-800 p-6 shadow-xl">
         <h2 class="text-lg font-extrabold mb-1">احفظ كارتك في محفظة موبايلك</h2>
-        <p class="text-xs text-slate-400 mb-5">سجّل بياناتك لإصدار كارتك فوراً، ثم اختر إضافته إلى محفظتك أو استخدمه ككارت ويب.</p>
+        <p class="text-xs text-slate-400 mb-5">سجّلي بياناتك لإصدار كارتك فوراً. نستخدم بريدك لإرسال رمز آمن يعرض لك كروتك لاحقاً.</p>
 
         @if($errors->any())
             <div class="mb-4 rounded-xl bg-rose-500/15 border border-rose-500/30 p-3 text-xs text-rose-200 space-y-1">
@@ -81,6 +81,13 @@
                 <label class="block text-xs font-bold text-slate-300 mb-1.5">رقم الموبايل *</label>
                 <input type="tel" name="phone" value="{{ old('phone') }}" required placeholder="01012345678"
                        class="w-full rounded-xl bg-slate-800 border border-slate-700 px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/30 outline-none" dir="ltr">
+            </div>
+
+            <div>
+                <label class="block text-xs font-bold text-slate-300 mb-1.5">البريد الإلكتروني *</label>
+                <input type="email" name="email" value="{{ old('email') }}" required maxlength="255" autocomplete="email" placeholder="name@example.com"
+                       class="w-full rounded-xl bg-slate-800 border border-slate-700 px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/30 outline-none" dir="ltr">
+                <p class="mt-1 text-[11px] text-slate-500">سيُستخدم لتأكيد دخولك واستعادة روابط كروتك.</p>
             </div>
 
             <div>

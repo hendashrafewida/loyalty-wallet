@@ -26,7 +26,7 @@ return [
     'google' => [
         'issuer_id' => env('GOOGLE_WALLET_ISSUER_ID', '3388000000022222222'),
         'service_account_path' => env('GOOGLE_SERVICE_ACCOUNT_PATH', storage_path('app/wallet/certs/google-service-account.json')),
-        'origins' => array_filter(explode(',', (string) env('GOOGLE_WALLET_ORIGINS', 'http://localhost,http://loyalty-wallet.test'))),
+        'origins' => array_values(array_filter(array_map('trim', explode(',', (string) env('GOOGLE_WALLET_ORIGINS', 'http://localhost,http://loyalty-wallet.test'))))),
         'daily_notify_limit' => 3,
     ],
 ];

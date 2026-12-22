@@ -10,6 +10,7 @@ use App\Http\Controllers\Merchant\CustomerController;
 use App\Http\Controllers\Merchant\MerchantDashboardController;
 use App\Http\Controllers\Merchant\SettingsController;
 use App\Http\Controllers\Merchant\StaffController;
+use App\Http\Controllers\Public\CustomerAccessController;
 use App\Http\Controllers\Public\OnboardingController;
 use App\Http\Controllers\Public\WalletCardController;
 use App\Models\Customer;
@@ -45,17 +46,31 @@ Route::middleware('guest')->group(function () {
 });
 Route::post('/logout', [AuthController::class, 'logout'])->middleware('auth')->name('logout');
 
+// Customer email verification and personal wallet links
+Route::get('/customer/login', [CustomerAccessController::class, 'login'])->name('customer.login');
+Route::post('/customer/login/code', [CustomerAccessController::class, 'sendCode'])->name('customer.login.code');
+Route::get('/customer/verify', fn () => view('customer.verify'))->name('customer.verify');
+Route::post('/customer/verify', [CustomerAccessController::class, 'verifyCode'])->name('customer.verify.post');
+Route::get('/customer/cards', [CustomerAccessController::class, 'cards'])
+    ->middleware('customer.access')
+    ->name('customer.cards');
+Route::post('/customer/logout', [CustomerAccessController::class, 'logout'])->name('customer.logout');
+
 Route::get('/{merchant:slug}/dashboard', [MerchantDashboardController::class, 'index'])
     ->middleware(['auth', 'role:merchant_owner,merchant_manager'])
     ->name('tenant.dashboard');
 
 // Public Customer QR Onboarding & Wallet Card Delivery (No App Needed)
+Route::get('/wallet/assets/merchant/{merchant:slug}/logo-{size}.png', [WalletCardController::class, 'merchantLogoPng'])
+    ->whereIn('size', ['192', '256', '512'])
+    ->name('public.wallet.merchant-logo');
 Route::get('/join/{merchant:slug}', [OnboardingController::class, 'show'])->name('public.join');
 Route::post('/join/{merchant:slug}', [OnboardingController::class, 'store'])->name('public.join.store');
-Route::get('/card/{serial}', [WalletCardController::class, 'show'])->name('public.card.show');
 Route::get('/card/{serial}/apple.pkpass', [WalletCardController::class, 'downloadApplePass'])->name('public.card.apple');
 Route::get('/card/{serial}/google', [WalletCardController::class, 'saveToGoogleWallet'])->name('public.card.google');
 Route::get('/card/{serial}/manifest.webmanifest', [WalletCardController::class, 'webManifest'])->name('public.card.manifest');
+Route::get('/card/{customerSlug}/{serial}', [WalletCardController::class, 'showNamed'])->name('public.card.named');
+Route::get('/card/{serial}', [WalletCardController::class, 'show'])->name('public.card.show');
 
 // Cashier Web Scanner (PIN Protected per Merchant)
 Route::prefix('cashier/{merchant:slug}')->name('cashier.')->group(function () {
@@ -89,9 +104,11 @@ Route::prefix('merchant')->name('merchant.')->middleware(['auth', 'role:merchant
 
     Route::get('/customers', [CustomerController::class, 'index'])->name('customers.index');
     Route::get('/customers/export', [CustomerController::class, 'exportCsv'])->name('customers.export');
+    Route::put('/customers/{customer}/email', [CustomerController::class, 'updateEmail'])->name('customers.email.update');
 
     Route::get('/staff', [StaffController::class, 'index'])->name('staff.index');
     Route::post('/staff', [StaffController::class, 'store'])->name('staff.store');
+    Route::put('/staff/{staffMember}/credentials', [StaffController::class, 'updateCredentials'])->name('staff.credentials.update');
     Route::put('/staff/{staffMember}/pin', [StaffController::class, 'updatePin'])->name('staff.pin.update');
     Route::post('/staff/{staffMember}/toggle', [StaffController::class, 'toggle'])->name('staff.toggle');
 

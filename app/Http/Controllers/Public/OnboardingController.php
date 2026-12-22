@@ -3,7 +3,9 @@
 namespace App\Http\Controllers\Public;
 
 use App\Http\Controllers\Controller;
+use App\Models\Customer;
 use App\Models\Merchant;
+use App\Services\Loyalty\CustomerLimitReachedException;
 use App\Services\Loyalty\LoyaltyEngineService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -37,6 +39,7 @@ class OnboardingController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'min:2', 'max:120'],
             'phone' => ['required', 'string', 'min:8', 'max:30'],
+            'email' => ['required', 'email', 'max:255'],
             'birthday' => ['nullable', 'date', 'before:today'],
             'referral_code' => ['nullable', 'string', 'max:24'],
         ], [
@@ -45,13 +48,33 @@ class OnboardingController extends Controller
             'birthday.before' => 'تاريخ الميلاد يجب أن يكون في الماضي.',
         ]);
 
-        $pass = $this->loyaltyEngine->registerCustomerAndIssuePass(
-            $merchant,
-            $validated,
-            $validated['referral_code'] ?? $request->query('ref')
-        );
+        $existingCustomer = Customer::query()
+            ->where('merchant_id', $merchant->id)
+            ->whereIn('phone', $this->loyaltyEngine->phoneVariants($validated['phone']))
+            ->first();
 
-        return redirect()->route('public.card.show', $pass->public_token)
+        if ($existingCustomer) {
+            if (! $existingCustomer->email) {
+                return back()->withInput()->withErrors([
+                    'phone' => 'هذا الرقم مسجّل بالفعل بدون بريد إلكتروني. يرجى التواصل مع المتجر لتحديث بريدك واستعادة كارتك.',
+                ]);
+            }
+
+            return redirect()->route('customer.login')
+                ->with('status', 'هذا الرقم مسجّل بالفعل. سجّلي الدخول بالبريد المرتبط بحسابك لاستعادة كارتك.');
+        }
+
+        try {
+            $pass = $this->loyaltyEngine->registerCustomerAndIssuePass(
+                $merchant,
+                $validated,
+                $validated['referral_code'] ?? $request->query('ref')
+            );
+        } catch (CustomerLimitReachedException $exception) {
+            return back()->withInput()->withErrors(['limit' => $exception->getMessage()]);
+        }
+
+        return redirect()->away($pass->publicCardUrl())
             ->with('just_registered', true);
     }
 }

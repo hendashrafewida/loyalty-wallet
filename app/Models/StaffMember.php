@@ -15,6 +15,7 @@ class StaffMember extends Model
         'name',
         'username',
         'password_hash',
+        'must_change_password',
         'pin_hash',
         'role',
         'is_active',
@@ -30,6 +31,7 @@ class StaffMember extends Model
     {
         return [
             'is_active' => 'boolean',
+            'must_change_password' => 'boolean',
             'last_active_at' => 'datetime',
         ];
     }
@@ -51,7 +53,7 @@ class StaffMember extends Model
 
     public function verifyPin(string $pin): bool
     {
-        return Hash::check($pin, $this->pin_hash);
+        return $this->pin_hash !== null && Hash::check($pin, $this->pin_hash);
     }
 
     public function verifyPassword(string $password): bool

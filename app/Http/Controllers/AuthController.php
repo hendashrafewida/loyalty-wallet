@@ -7,13 +7,11 @@ use App\Models\Branch;
 use App\Models\LoyaltyProgram;
 use App\Models\Merchant;
 use App\Models\Plan;
-use App\Models\StaffMember;
 use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -33,12 +31,26 @@ class AuthController extends Controller
             'password' => ['required', 'string'],
         ]);
 
+        $key = 'login:'.Str::lower($credentials['email']).'|'.$request->ip();
+        if (RateLimiter::tooManyAttempts($key, 5)) {
+            throw ValidationException::withMessages([
+                'email' => 'تجاوزت عدد محاولات الدخول المسموحة. حاول مرة أخرى بعد دقيقة.',
+            ]);
+        }
+
         if (! Auth::attempt($credentials, $request->boolean('remember'))) {
+            RateLimiter::hit($key, 60);
+
             return back()->withErrors(['email' => 'بيانات الدخول غير صحيحة.'])->onlyInput('email');
         }
 
+        RateLimiter::clear($key);
         $request->session()->regenerate();
         $user = $request->user();
+
+        if ($user->isMerchant() && $user->merchant) {
+            $user->merchant->enforceExpiredSubscription();
+        }
 
         return redirect()->intended($user->isSuperAdmin() ? route('admin.dashboard') : route('merchant.dashboard'));
     }
@@ -111,7 +123,7 @@ class AuthController extends Controller
         $data = $request->validate([
             'owner_name' => ['required', 'string', 'max:120'],
             'email' => ['required', 'email', 'unique:users,email'],
-            'password' => ['required', 'string', 'min:6', 'confirmed'],
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
             'merchant_name' => ['required', 'string', 'max:120'],
             'category' => ['required', 'in:cafe,restaurant,retail,salon,other'],
             'phone' => ['required', 'string', 'max:30'],
@@ -120,10 +132,14 @@ class AuthController extends Controller
 
         $user = DB::transaction(function () use ($data) {
             $trialPlan = Plan::where('is_active', true)->orderBy('price_monthly')->firstOrFail();
+            $reservedSlugs = ['admin', 'merchant', 'customer', 'login', 'register', 'logout', 'join', 'cashier', 'card', 'api', 'storage', 'up', 'wallet'];
             $baseSlug = Str::slug($data['merchant_name']) ?: 'shop';
+            if (in_array($baseSlug, $reservedSlugs, true)) {
+                $baseSlug .= '-shop';
+            }
             $slug = $baseSlug;
             $counter = 1;
-            while (Merchant::where('slug', $slug)->exists()) {
+            while (in_array($slug, $reservedSlugs, true) || Merchant::where('slug', $slug)->exists()) {
                 $slug = "{$baseSlug}-{$counter}";
                 $counter++;
             }
@@ -165,15 +181,6 @@ class AuthController extends Controller
                 'promo_headline' => "أهلاً بك في عائلة {$merchant->name}!",
             ]);
 
-            StaffMember::create([
-                'merchant_id' => $merchant->id,
-                'name' => 'كاشير 1',
-                'username' => 'cashier1',
-                'password_hash' => Hash::make('123456'),
-                'pin_hash' => Hash::make('1234'),
-                'role' => 'cashier',
-            ]);
-
             Automation::create([
                 'merchant_id' => $merchant->id,
                 'name' => 'هدية عيد الميلاد التلقائية',
@@ -198,7 +205,7 @@ class AuthController extends Controller
 
         return redirect()->route('merchant.login', $user->merchant->slug)
             ->withInput(['email' => $user->email])
-            ->with('success', 'تم إنشاء حساب متجرك وبدأت تجربتك المجانية لمدة 14 يومًا. سجّل الدخول برابط المكان الآن.');
+            ->with('success', 'تم إنشاء حساب متجرك وبدأت تجربتك المجانية لمدة 14 يومًا. بعد الدخول، أضيفي حسابات الكاشير من لوحة الفريق.');
     }
 
     public function logout(Request $request): RedirectResponse

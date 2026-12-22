@@ -51,7 +51,6 @@
 >
     <div class="mx-auto max-w-5xl">
         <div class="mb-5 text-right">
-            <div class="mb-2 text-xs font-bold text-indigo-600">الخطوة 5 من 6 · إعداد الفروع</div>
             <h1 class="text-2xl font-black">حددي مواقع فروعك</h1>
             <p class="mt-1 text-sm text-slate-500">اختاري موقع الفرع على الخريطة ليظهر كارت الولاء للعملاء القريبين منه.</p>
         </div>

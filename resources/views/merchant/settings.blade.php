@@ -34,11 +34,16 @@
         </div>
 
         {{-- Apple Wallet --}}
+        @php
+            $appleIssues = $merchant->appleReadinessIssues();
+            $googleIssues = $merchant->googleReadinessIssues();
+            $googleSaEmail = $merchant->googleServiceAccountEmail();
+        @endphp
         <div class="rounded-2xl bg-slate-50 border border-slate-200 p-5 space-y-4">
-            <div class="flex items-center justify-between">
+            <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 class="font-extrabold text-sm"> إعدادات Apple Wallet (.pkpass & APNs)</h2>
                 <span class="text-xs font-bold {{ $merchant->hasAppleProductionCredentials() ? 'text-emerald-600' : 'text-amber-600' }}">
-                    {{ $merchant->hasAppleProductionCredentials() ? '✓ الشهادات مرفوعة' : ($merchant->wallet_mode === 'sandbox' ? 'وضع Sandbox' : 'الإعداد غير مكتمل') }}
+                    {{ $merchant->hasAppleProductionCredentials() ? '✓ الشهادات مكتملة ومفعّلة' : ($merchant->wallet_mode === 'sandbox' ? 'وضع Sandbox' : 'الإعداد غير مكتمل') }}
                 </span>
             </div>
             <div class="grid sm:grid-cols-3 gap-3">
@@ -57,23 +62,36 @@
             </div>
             <div class="grid sm:grid-cols-2 gap-3">
                 <div>
-                    <label class="block text-[11px] font-bold text-slate-500 mb-1">ملف الشهادة (.p12)</label>
-                    <input type="file" name="apple_cert" class="w-full text-xs">
+                    <label class="block text-[11px] font-bold text-slate-500 mb-1">
+                        ملف الشهادة (.p12)
+                        @if($merchant->resolvedAppleCertPath()) <span class="text-emerald-600">(مرفوع ✓)</span> @endif
+                    </label>
+                    <input type="file" name="apple_cert" accept=".p12,.pfx" class="w-full text-xs">
                 </div>
                 <div>
-                    <label class="block text-[11px] font-bold text-slate-500 mb-1">ملف Apple WWDR CA (.pem)</label>
-                    <input type="file" name="apple_wwdr" class="w-full text-xs">
+                    <label class="block text-[11px] font-bold text-slate-500 mb-1">
+                        ملف Apple WWDR CA (.pem أو .cer)
+                        @if($merchant->resolvedAppleWwdrPath()) <span class="text-emerald-600">(مرفوع ✓)</span> @endif
+                    </label>
+                    <input type="file" name="apple_wwdr" accept=".pem,.cer,.crt" class="w-full text-xs">
                 </div>
             </div>
-            <p class="text-xs leading-relaxed text-slate-500">لاستقبال تحديثات Apple Wallet، يجب أن يكون الكارت موقّعاً بالشهادات الصحيحة ومضافاً فعلياً إلى جهاز العميل؛ بعدها يسجل الجهاز نفسه لاستقبال تحديثات APNs.</p>
+            @if($appleIssues !== [])
+                <ul class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+                    @foreach($appleIssues as $issue)
+                        <li>• {{ $issue }}</li>
+                    @endforeach
+                </ul>
+            @endif
+            <p class="text-xs leading-relaxed text-slate-500">لاستقبال تحديثات Apple Wallet، يجب أن يكون الكارت موقّعاً بشهادة Pass Type ID وملف AppleWWDRCAG4 على نطاق HTTPS؛ بعدها يسجل iPhone نفسه لاستقبال تحديثات APNs.</p>
         </div>
 
         {{-- Google Wallet --}}
         <div class="rounded-2xl bg-slate-50 border border-slate-200 p-5 space-y-4">
-            <div class="flex items-center justify-between">
+            <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 class="font-extrabold text-sm">G إعدادات Google Wallet API</h2>
                 <span class="text-xs font-bold {{ $merchant->hasGoogleProductionCredentials() ? 'text-emerald-600' : 'text-amber-600' }}">
-                    {{ $merchant->hasGoogleProductionCredentials() ? '✓ Service Account مرفوع' : ($merchant->wallet_mode === 'sandbox' ? 'وضع Sandbox' : 'الإعداد غير مكتمل') }}
+                    {{ $merchant->hasGoogleProductionCredentials() ? '✓ جاهز للتوقيع الفعلي' : ($merchant->wallet_mode === 'sandbox' ? 'وضع Sandbox' : 'الإعداد غير مكتمل') }}
                 </span>
             </div>
             <div class="grid sm:grid-cols-2 gap-3">
@@ -87,10 +105,26 @@
                 </div>
             </div>
             <div>
-                <label class="block text-[11px] font-bold text-slate-500 mb-1">ملف Google Service Account (.json)</label>
+                <label class="block text-[11px] font-bold text-slate-500 mb-1">
+                    ملف Google Service Account (.json)
+                    @if($merchant->resolvedGoogleServiceAccountPath()) <span class="text-emerald-600">(مرفوع ✓)</span> @endif
+                </label>
                 <input type="file" name="google_sa_json" accept=".json,application/json" class="w-full text-xs">
+                @if($googleSaEmail)
+                    <p class="mt-1.5 text-[11px] text-slate-600">
+                        أضيفي هذا البريد في <strong>Google Pay &amp; Wallet Console → Users</strong> بصلاحية Developer/Admin:
+                        <code dir="ltr" class="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-slate-900">{{ $googleSaEmail }}</code>
+                    </p>
+                @endif
             </div>
-            <p class="text-xs leading-relaxed text-slate-500">يتطلب Google Wallet حساب Issuer مفعّلاً، وإتاحة Google Wallet API لحساب الخدمة. لن تظهر بطاقة فعلية قبل استكمال هذه المتطلبات.</p>
+            @if($googleIssues !== [])
+                <ul class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+                    @foreach($googleIssues as $issue)
+                        <li>• {{ $issue }}</li>
+                    @endforeach
+                </ul>
+            @endif
+            <p class="text-xs leading-relaxed text-slate-500">يتطلب Google Wallet تفعيل Google Wallet API، ومنح صلاحية لحساب الخدمة داخل Google Wallet Console، والحصول على Publishing Access لظهور الكارت لكل العملاء (بدون وضع Demo).</p>
         </div>
 
         <button type="submit" class="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm">

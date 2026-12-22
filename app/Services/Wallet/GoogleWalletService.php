@@ -6,18 +6,22 @@ use App\Models\Branch;
 use App\Models\CustomerPass;
 use App\Models\Merchant;
 use App\Models\NotificationLog;
+use App\Services\MerchantQuotaService;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use RuntimeException;
 
 class GoogleWalletService
 {
+    public function __construct(private MerchantQuotaService $quota) {}
+
     public function classId(CustomerPass $pass): string
     {
         $merchant = $pass->merchant;
-        $issuerId = $merchant->google_issuer_id ?: config('wallet.google.issuer_id');
+        $issuerId = $merchant->resolvedGoogleIssuerId();
         if ($merchant->google_class_id) {
             return str_contains($merchant->google_class_id, '.')
                 ? $merchant->google_class_id
@@ -33,22 +37,23 @@ class GoogleWalletService
             return $pass->google_object_id;
         }
 
-        $issuerId = $pass->merchant->google_issuer_id ?: config('wallet.google.issuer_id');
+        $issuerId = $pass->merchant->resolvedGoogleIssuerId();
 
         return "{$issuerId}.{$pass->serial_number}";
     }
 
-    public function buildClassPayload(CustomerPass $pass): array
+    public function buildClassPayload(CustomerPass $pass, bool $forInsert = true): array
     {
         $pass->loadMissing(['merchant.branches', 'program']);
         $merchant = $pass->merchant;
         $program = $pass->program;
 
-        $logoUrl = $merchant->logo_path
-            ? url('/storage/'.$merchant->logo_path)
-            : url('/favicon.ico');
+        $logoUrl = route('public.wallet.merchant-logo', [
+            'merchant' => $merchant->slug,
+            'size' => 256,
+        ]);
 
-        return [
+        $payload = [
             'id' => $this->classId($pass),
             'issuerName' => $merchant->name,
             'programName' => $program->name,
@@ -61,10 +66,15 @@ class GoogleWalletService
                 ],
             ],
             'hexBackgroundColor' => $program->bg_color ?: '#1E1B4B',
-            'reviewStatus' => 'UNDER_REVIEW',
             'merchantLocations' => $this->merchantLocations($merchant->branches),
             'countryCode' => 'EG',
         ];
+
+        if ($forInsert) {
+            $payload['reviewStatus'] = 'UNDER_REVIEW';
+        }
+
+        return $payload;
     }
 
     public function buildObjectPayload(CustomerPass $pass): array
@@ -240,14 +250,58 @@ class GoogleWalletService
             ->all();
     }
 
+    public function syncMerchantClassDesign(Merchant $merchant): array
+    {
+        $passes = $merchant->passes()
+            ->with(['merchant.branches', 'program'])
+            ->get()
+            ->unique(fn (CustomerPass $pass): string => $this->classId($pass))
+            ->values();
+
+        if ($passes->isEmpty()) {
+            return ['updated' => 0, 'failed' => 0, 'skipped' => true, 'reason' => null];
+        }
+
+        if (! $merchant->hasGoogleProductionCredentials()) {
+            return ['updated' => 0, 'failed' => 0, 'skipped' => true, 'reason' => 'credentials_missing'];
+        }
+
+        try {
+            $accessToken = $this->fetchGoogleAccessToken($merchant);
+        } catch (ConnectionException $exception) {
+            Log::warning('GoogleWalletService: unable to sync merchant class design.', [
+                'merchant_id' => $merchant->id,
+                'exception' => $exception->getMessage(),
+            ]);
+
+            return ['updated' => 0, 'failed' => $passes->count(), 'skipped' => false, 'reason' => 'connection_failed'];
+        }
+
+        if (! $accessToken) {
+            return ['updated' => 0, 'failed' => $passes->count(), 'skipped' => false, 'reason' => 'authentication_failed'];
+        }
+
+        $updated = 0;
+        $failed = 0;
+        foreach ($passes as $pass) {
+            if ($this->ensureClassSynced($pass, $accessToken)) {
+                $updated++;
+            } else {
+                $failed++;
+            }
+        }
+
+        return ['updated' => $updated, 'failed' => $failed, 'skipped' => false, 'reason' => null];
+    }
+
     /**
      * Build the "Add to Google Wallet" Save URL using an RS256 JWT.
      */
     public function buildSaveLink(CustomerPass $pass): array
     {
         $merchant = $pass->merchant;
-        $saPath = $merchant->google_service_account_path ?: config('wallet.google.service_account_path');
-        if (! $merchant->hasGoogleProductionCredentials()) {
+        $saPath = $merchant->resolvedGoogleServiceAccountPath();
+        if (! $merchant->hasGoogleProductionCredentials() || $saPath === null) {
             throw new RuntimeException('Google Wallet production credentials are required to create a save link.');
         }
 
@@ -261,20 +315,37 @@ class GoogleWalletService
             throw new RuntimeException('The Google Wallet service account file is invalid.');
         }
 
+        $classSyncedRemotely = false;
+        try {
+            $accessToken = $this->fetchGoogleAccessToken($merchant);
+            if ($accessToken) {
+                $classSyncedRemotely = $this->ensureClassSynced($pass, $accessToken);
+            }
+        } catch (ConnectionException $exception) {
+            Log::warning('GoogleWalletService: class pre-sync failed; falling back to embedded class JWT.', [
+                'merchant_id' => $merchant->id,
+                'exception' => $exception->getMessage(),
+            ]);
+        }
+
         $siteOrigin = rtrim(url('/'), '/');
+        $payload = [
+            'loyaltyObjects' => [$this->buildObjectPayload($pass)],
+        ];
+        if (! $classSyncedRemotely) {
+            $payload['loyaltyClasses'] = [$this->buildClassPayload($pass, forInsert: true)];
+        }
+
         $claims = [
             'iss' => $saData['client_email'],
             'aud' => 'google',
             'typ' => 'savetowallet',
             'iat' => now()->timestamp,
-            'origins' => array_values(array_unique([
+            'origins' => array_values(array_unique(array_filter([
                 ...config('wallet.google.origins', []),
                 $siteOrigin,
-            ])),
-            'payload' => [
-                'loyaltyClasses' => [$this->buildClassPayload($pass)],
-                'loyaltyObjects' => [$this->buildObjectPayload($pass)],
-            ],
+            ]))),
+            'payload' => $payload,
         ];
 
         $header = $this->base64UrlEncode(json_encode([
@@ -297,6 +368,59 @@ class GoogleWalletService
             'object_id' => $this->objectId($pass),
             'class_id' => $this->classId($pass),
         ];
+    }
+
+    private function ensureClassSynced(CustomerPass $pass, string $accessToken): bool
+    {
+        $classId = $this->classId($pass);
+        $baseUrl = 'https://walletobjects.googleapis.com/walletobjects/v1';
+
+        $getResponse = Http::withToken($accessToken)->get("{$baseUrl}/loyaltyClass/{$classId}");
+        if ($getResponse->status() === 404) {
+            $insertResponse = Http::withToken($accessToken)->post(
+                "{$baseUrl}/loyaltyClass",
+                $this->buildClassPayload($pass, forInsert: true)
+            );
+
+            if (! $insertResponse->successful()) {
+                Log::warning('GoogleWalletService: failed to insert loyaltyClass.', [
+                    'class_id' => $classId,
+                    'status' => $insertResponse->status(),
+                    'response' => $insertResponse->body(),
+                ]);
+
+                return false;
+            }
+
+            return true;
+        }
+
+        if (! $getResponse->successful()) {
+            Log::warning('GoogleWalletService: failed to check loyaltyClass.', [
+                'class_id' => $classId,
+                'status' => $getResponse->status(),
+                'response' => $getResponse->body(),
+            ]);
+
+            return false;
+        }
+
+        $patchResponse = Http::withToken($accessToken)->patch(
+            "{$baseUrl}/loyaltyClass/{$classId}",
+            $this->buildClassPayload($pass, forInsert: false)
+        );
+
+        if (! $patchResponse->successful()) {
+            Log::warning('GoogleWalletService: failed to patch loyaltyClass.', [
+                'class_id' => $classId,
+                'status' => $patchResponse->status(),
+                'response' => $patchResponse->body(),
+            ]);
+
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -383,6 +507,14 @@ class GoogleWalletService
                 $this->buildObjectPayload($pass)
             );
 
+            if ($updateResponse->status() === 404) {
+                $this->ensureClassSynced($pass, $accessToken);
+                $updateResponse = Http::withToken($accessToken)->post(
+                    "{$baseUrl}/loyaltyObject",
+                    $this->buildObjectPayload($pass)
+                );
+            }
+
             if (! $updateResponse->successful()) {
                 NotificationLog::create([
                     'merchant_id' => $merchant->id,
@@ -399,11 +531,27 @@ class GoogleWalletService
                 return false;
             }
 
+            if (! $this->quota->reserveWalletPush($merchant->id)) {
+                NotificationLog::create([
+                    'merchant_id' => $merchant->id,
+                    'customer_pass_id' => $pass->id,
+                    'automation_id' => $automationId,
+                    'channel' => 'google_wallet',
+                    'title' => $header,
+                    'message' => $body,
+                    'status' => 'rate_limited',
+                    'response_payload' => 'Monthly wallet push limit reached for this plan.',
+                    'sent_at' => now(),
+                ]);
+
+                return false;
+            }
+
             $res = Http::withToken($accessToken)->post("{$baseUrl}/loyaltyObject/{$objectId}/addMessage", [
                 'message' => [
                     'header' => $header,
                     'body' => $body,
-                    'id' => 'msg_'.now()->timestamp,
+                    'id' => 'msg_'.(string) Str::uuid(),
                     'messageType' => 'TEXT_AND_NOTIFY',
                 ],
             ]);
@@ -451,8 +599,8 @@ class GoogleWalletService
 
     private function fetchGoogleAccessToken(Merchant $merchant): ?string
     {
-        $saPath = $merchant->google_service_account_path ?: config('wallet.google.service_account_path');
-        if (! is_file($saPath)) {
+        $saPath = $merchant->resolvedGoogleServiceAccountPath();
+        if ($saPath === null) {
             return null;
         }
 

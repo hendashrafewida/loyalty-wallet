@@ -3,10 +3,10 @@
 namespace App\Http\Controllers\Merchant;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\SyncMerchantWalletPasses;
 use App\Models\Branch;
 use App\Models\CustomerPass;
 use App\Models\Merchant;
-use App\Services\Wallet\ApplePushService;
 use App\Services\Wallet\GoogleWalletService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -15,7 +15,6 @@ use Illuminate\View\View;
 class BranchController extends Controller
 {
     public function __construct(
-        private ApplePushService $applePush,
         private GoogleWalletService $googleWallet,
     ) {}
 
@@ -103,16 +102,11 @@ class BranchController extends Controller
         $applePending = 0;
         $appleFailed = 0;
 
-        if (! $merchant->hasAppleProductionCredentials()) {
-            $applePending = $applePasses->sum(fn (CustomerPass $pass): int => $pass->appleRegistrations->count());
-        } else {
-            foreach ($applePasses as $pass) {
-                $pass->touchUpdateTag();
-                $pass->save();
-
-                $expectedPushes = $pass->appleRegistrations->count();
-                $sentPushes = $this->applePush->sendPassUpdatePush($pass, 'تم تحديث مواقع الفروع.');
-                $appleFailed += max(0, $expectedPushes - $sentPushes);
+        if ($applePasses->isNotEmpty()) {
+            if (! $merchant->hasAppleProductionCredentials()) {
+                $applePending = $applePasses->sum(fn (CustomerPass $pass): int => $pass->appleRegistrations->count());
+            } else {
+                SyncMerchantWalletPasses::dispatch($merchant->id, 'تم تحديث مواقع الفروع.', syncGoogleClass: false)->afterCommit();
             }
         }
 

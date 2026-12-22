@@ -34,18 +34,19 @@ class AdminDashboardController extends Controller
         $totalCustomers = Customer::count();
         $totalPasses = CustomerPass::count();
         $totalNotifications = NotificationLog::count();
-        $mrr = $merchants->where('subscription_status', 'active')->sum(fn ($m) => (float) ($m->plan?->price_monthly ?? 0));
+        $mrr = $merchants->where('subscription_status', 'active')->where('is_active', true)->sum(fn ($m) => (float) ($m->plan?->price_monthly ?? 0));
         $trialMerchants = $merchants->where('subscription_status', 'trial')->count();
         $activeMerchants = $merchants->where('subscription_status', 'active')->count();
         $suspendedMerchants = $merchants->where('subscription_status', 'suspended')->count();
         $newMerchantsToday = Merchant::whereDate('created_at', today())->count();
         $newCustomersToday = Customer::whereDate('created_at', today())->count();
-        $expiringMerchants = $merchants->filter(fn (Merchant $merchant) => $merchant->subscription_renews_at
+        $expiringMerchants = $merchants->filter(fn (Merchant $merchant) => in_array($merchant->subscription_status, ['trial', 'active'], true)
+            && $merchant->subscription_renews_at
             && $merchant->subscription_renews_at->isFuture()
             && $merchant->subscription_renews_at->lte(now()->addDays(7))
         )->count();
         $totalVisits = PassTransaction::count();
-        $recentCustomers = Customer::with(['merchant', 'passes.program'])
+        $recentCustomers = Customer::with(['merchant', 'passes.program', 'passes.customer'])
             ->latest()
             ->take(20)
             ->get();
@@ -78,9 +79,10 @@ class AdminDashboardController extends Controller
             'max_monthly_pushes' => ['required', 'integer', 'min:100'],
         ]);
 
+        $planSlugBase = Str::slug($data['name']) ?: 'plan';
         Plan::create([
             'name' => $data['name'],
-            'slug' => Str::slug($data['name']).'-'.Str::random(3),
+            'slug' => $planSlugBase.'-'.Str::lower(Str::random(4)),
             'price_monthly' => $data['price_monthly'],
             'currency' => 'EGP',
             'max_branches' => $data['max_branches'],
@@ -123,13 +125,19 @@ class AdminDashboardController extends Controller
         ]);
 
         $cashierPin = (string) random_int(1000, 9999);
+        $cashierUsername = 'cashier1';
+        $cashierPassword = Str::random(10);
 
-        $merchant = DB::transaction(function () use ($data, $request, $cashierPin): Merchant {
+        $merchant = DB::transaction(function () use ($data, $request, $cashierPin, $cashierUsername, $cashierPassword): Merchant {
             $plan = Plan::findOrFail($data['plan_id']);
+            $reservedSlugs = ['admin', 'merchant', 'customer', 'login', 'register', 'logout', 'join', 'cashier', 'card', 'api', 'storage', 'up', 'wallet'];
             $baseSlug = Str::slug($data['merchant_name']) ?: 'shop';
+            if (in_array($baseSlug, $reservedSlugs, true)) {
+                $baseSlug .= '-shop';
+            }
             $slug = $baseSlug;
             $counter = 1;
-            while (Merchant::where('slug', $slug)->exists()) {
+            while (in_array($slug, $reservedSlugs, true) || Merchant::where('slug', $slug)->exists()) {
                 $slug = "{$baseSlug}-{$counter}";
                 $counter++;
             }
@@ -189,6 +197,8 @@ class AdminDashboardController extends Controller
             StaffMember::create([
                 'merchant_id' => $merchant->id,
                 'name' => 'كاشير 1',
+                'username' => $cashierUsername,
+                'password_hash' => Hash::make($cashierPassword),
                 'pin_hash' => Hash::make($cashierPin),
                 'role' => 'cashier',
                 'is_active' => true,
@@ -220,7 +230,7 @@ class AdminDashboardController extends Controller
 
         return redirect()->route('admin.dashboard')->with(
             'success',
-            "تم إنشاء {$merchant->name} وبرنامج الولاء. بيانات الدخول: {$data['email']} / كلمة المرور التي أدخلتها. PIN الكاشير: {$cashierPin}"
+            "تم إنشاء {$merchant->name} وبرنامج الولاء. بيانات الدخول: {$data['email']} / كلمة المرور التي أدخلتها. دخول الكاشير: {$cashierUsername} / {$cashierPassword} — PIN الكاشير: {$cashierPin}"
         );
     }
 

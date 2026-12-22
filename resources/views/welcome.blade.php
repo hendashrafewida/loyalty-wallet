@@ -18,6 +18,7 @@
                 <a href="{{ auth()->user()->isSuperAdmin() ? route('admin.dashboard') : route('merchant.dashboard') }}"
                    class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-bold transition">لوحة التحكم</a>
             @else
+                <a href="{{ route('customer.login') }}" class="px-4 py-2 rounded-xl text-indigo-300 hover:text-white font-bold">كروتي</a>
                 <a href="{{ route('login') }}" class="px-4 py-2 rounded-xl text-slate-300 hover:text-white font-bold">دخول التُجار</a>
                 <a href="{{ route('register') }}" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-bold shadow-lg shadow-indigo-600/30 transition">ابدأ مجاناً</a>
             @endauth
@@ -145,6 +146,17 @@
             <div class="text-center space-y-2">
                 <h2 class="text-2xl md:text-3xl font-black">باقات مرنة لكل نشاط تجاري</h2>
                 <p class="text-sm text-slate-400">ابدأ بتجربة مجانية لمدة 14 يوماً. الباقة المدفوعة تتفعل من الإدارة بعد تأكيد التحويل.</p>
+            </div>
+            <div class="flex justify-center">
+                <a href="https://wa.me/201027116254?text={{ rawurlencode('مرحباً، أحتاج مساعدة بخصوص WalaaPass.') }}"
+                   target="_blank" rel="noopener noreferrer"
+                   class="inline-flex items-center gap-2 rounded-full bg-[#25D366] px-6 py-3 text-sm font-extrabold text-white shadow-lg shadow-emerald-500/30 transition hover:-translate-y-0.5 hover:bg-[#20bd5a] motion-safe:animate-pulse">
+                    <svg class="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M20.1 11.6a8.1 8.1 0 0 1-12 7l-4.2 1.1 1.1-4.1a8.1 8.1 0 1 1 15.1-4Z" />
+                        <path d="M8.2 8.1c.1-.4.4-.5.6-.5h.5c.2 0 .3.1.4.3l.7 1.7c.1.2.1.3-.1.5l-.5.6c-.1.1-.2.2-.1.4.4.8 1.1 1.5 2 2 .2.1.3.1.5-.1l.6-.7c.1-.2.3-.2.5-.1l1.6.8c.2.1.3.2.3.4 0 .3-.2 1-.7 1.3-.4.3-.9.4-1.5.2-1.2-.3-2.4-1-3.4-2s-1.7-2.2-1.9-3.3c-.1-.6.1-1.1.5-1.5Z" />
+                    </svg>
+                    الدعم والتواصل عبر واتساب
+                </a>
             </div>
             <div class="grid md:grid-cols-3 gap-6">
                 @foreach($plans as $plan)

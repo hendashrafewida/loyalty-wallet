@@ -26,6 +26,7 @@
                 <tr>
                     <th class="p-3">العميل</th>
                     <th class="p-3">الموبايل</th>
+                    <th class="p-3">البريد وتأكيد الحساب</th>
                     <th class="p-3">عيد الميلاد</th>
                     <th class="p-3">الرصيد الحالي</th>
                     <th class="p-3">الزيارات</th>
@@ -40,6 +41,19 @@
                     <tr class="hover:bg-slate-50">
                         <td class="p-3 font-bold">{{ $customer->name }}</td>
                         <td class="p-3 font-mono" dir="ltr">{{ $customer->phone }}</td>
+                        <td class="p-3">
+                            <form method="POST" action="{{ route('merchant.customers.email.update', $customer) }}" class="flex min-w-64 items-center gap-2">
+                                @csrf
+                                @method('PUT')
+                                <input type="email" name="email" value="{{ $customer->email }}" required maxlength="255" dir="ltr"
+                                       aria-label="البريد الإلكتروني للعميل"
+                                       class="min-w-0 flex-1 rounded-lg border border-slate-300 px-2.5 py-2">
+                                <button type="submit" class="rounded-lg bg-indigo-600 px-2.5 py-2 font-bold text-white">حفظ</button>
+                            </form>
+                            <span class="mt-1 block text-[10px] {{ $customer->email_verified_at ? 'text-emerald-600' : 'text-amber-600' }}">
+                                {{ $customer->email_verified_at ? 'تم تأكيد البريد' : 'بانتظار تأكيد العميل' }}
+                            </span>
+                        </td>
                         <td class="p-3">{{ $customer->birthday?->format('Y-m-d') ?? '—' }}</td>
                         <td class="p-3 font-bold text-indigo-700">{{ $pass?->balanceLabel() ?? '—' }}</td>
                         <td class="p-3">{{ $customer->total_visits }}</td>
@@ -47,12 +61,12 @@
                         <td class="p-3">{{ $customer->referrals_count }}</td>
                         <td class="p-3">
                             @if($pass)
-                                <a href="{{ route('public.card.show', $pass->public_token) }}" target="_blank" class="text-indigo-600 font-bold hover:underline">عرض الكارت</a>
+                                <a href="{{ $pass->publicCardUrl() }}" target="_blank" rel="noopener noreferrer" class="text-indigo-600 font-bold hover:underline">عرض الكارت</a>
                             @endif
                         </td>
                     </tr>
                 @empty
-                    <tr><td colspan="8" class="p-8 text-center text-slate-400">لا يوجد عملاء مسجلون بعد.</td></tr>
+                    <tr><td colspan="9" class="p-8 text-center text-slate-400">لا يوجد عملاء مسجلون بعد.</td></tr>
                 @endforelse
             </tbody>
         </table>

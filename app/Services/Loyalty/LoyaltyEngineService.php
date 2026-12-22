@@ -26,6 +26,10 @@ class LoyaltyEngineService
         $program = $merchant->activeProgram()->firstOrFail();
 
         return DB::transaction(function () use ($merchant, $program, $data, $referralCode) {
+            $merchant = Merchant::query()
+                ->with('plan')
+                ->lockForUpdate()
+                ->findOrFail($merchant->id);
             $phone = $this->normalizePhone((string) $data['phone']);
 
             $customer = Customer::where('merchant_id', $merchant->id)
@@ -33,6 +37,13 @@ class LoyaltyEngineService
                 ->first();
 
             if (! $customer) {
+                $customerCount = Customer::where('merchant_id', $merchant->id)->count();
+                if ($customerCount >= $merchant->plan->max_customers) {
+                    throw new CustomerLimitReachedException(
+                        "وصل المتجر إلى الحد الأقصى لعدد العملاء في باقته ({$merchant->plan->max_customers})."
+                    );
+                }
+
                 $referrer = null;
                 if ($referralCode) {
                     $referrer = Customer::where('merchant_id', $merchant->id)
@@ -44,17 +55,11 @@ class LoyaltyEngineService
                     'merchant_id' => $merchant->id,
                     'name' => trim((string) $data['name']),
                     'phone' => $phone,
-                    'email' => $data['email'] ?? null,
+                    'email' => isset($data['email']) ? mb_strtolower(trim((string) $data['email'])) : null,
                     'birthday' => $data['birthday'] ?? null,
                     'referral_code' => $this->generateUniqueReferralCode($merchant),
                     'referred_by_customer_id' => $referrer?->id,
                 ]);
-            } else {
-                $customer->update(array_filter([
-                    'name' => trim((string) $data['name']),
-                    'birthday' => $data['birthday'] ?? $customer->birthday,
-                    'email' => $data['email'] ?? $customer->email,
-                ], fn ($v) => $v !== null && $v !== ''));
             }
 
             $pass = CustomerPass::where('loyalty_program_id', $program->id)
@@ -77,7 +82,7 @@ class LoyaltyEngineService
                 'tier_name' => $defaultTier,
                 'latest_message' => $program->promo_headline ?: "أهلاً بك في {$merchant->name}! 🎉",
                 'latest_message_at' => now(),
-                'last_updated_tag' => (string) now()->timestamp,
+                'last_updated_tag' => (string) now()->getTimestampMs(),
             ]);
         });
     }
@@ -88,17 +93,48 @@ class LoyaltyEngineService
         int $stampsCount = 1,
         ?Branch $branch = null,
         ?StaffMember $staff = null,
-        ?string $note = null
+        ?string $note = null,
+        ?string $idempotencyKey = null,
     ): array {
-        $pass->loadMissing(['merchant', 'program', 'customer']);
-        $program = $pass->program;
-        $customer = $pass->customer;
-
-        $result = DB::transaction(function () use ($pass, $program, $customer, $purchaseAmount, $stampsCount, $branch, $staff, $note) {
+        $result = DB::transaction(function () use ($pass, $purchaseAmount, $stampsCount, $branch, $staff, $note, $idempotencyKey) {
+            $pass = CustomerPass::query()
+                ->with(['merchant', 'program', 'customer'])
+                ->lockForUpdate()
+                ->findOrFail($pass->id);
             $stampsDelta = 0;
             $pointsDelta = 0;
             $cashbackDelta = 0.0;
             $txType = 'earn_stamp';
+            $customer = $pass->customer;
+            $program = $pass->program;
+
+            if ($idempotencyKey !== null) {
+                $existingTransaction = PassTransaction::query()
+                    ->where('merchant_id', $pass->merchant_id)
+                    ->where('idempotency_key', $idempotencyKey)
+                    ->first();
+
+                if ($existingTransaction) {
+                    $expectedType = match ($program->type) {
+                        'cashback' => 'earn_cashback',
+                        'points', 'membership' => 'earn_points',
+                        default => 'earn_stamp',
+                    };
+
+                    if ($existingTransaction->customer_pass_id !== $pass->id || $existingTransaction->type !== $expectedType) {
+                        throw new IdempotencyKeyConflictException('مفتاح العملية مستخدم مسبقًا لعملية أخرى.');
+                    }
+
+                    return [
+                        'transaction' => $existingTransaction,
+                        'stamps_delta' => 0,
+                        'points_delta' => 0,
+                        'cashback_delta' => 0.0,
+                        'referral_triggered' => false,
+                        'duplicate' => true,
+                    ];
+                }
+            }
 
             if ($program->type === 'stamps') {
                 $stampsDelta = max(1, $stampsCount);
@@ -120,7 +156,7 @@ class LoyaltyEngineService
                 $earned = $purchaseAmount > 0
                     ? (int) floor($purchaseAmount / $unit) * (int) $program->points_per_unit
                     : (int) $program->points_per_unit;
-                $pointsDelta = max(1, $earned);
+                $pointsDelta = $purchaseAmount > 0 ? max(0, $earned) : max(1, $earned);
                 $pass->points_balance += $pointsDelta;
                 $pass->lifetime_points += $pointsDelta;
 
@@ -152,6 +188,7 @@ class LoyaltyEngineService
                 'points_delta' => $pointsDelta,
                 'cashback_delta' => $cashbackDelta,
                 'note' => $note,
+                'idempotency_key' => $idempotencyKey,
             ]);
 
             $referralTriggered = $this->applyReferralBonusIfEligible($pass, $program, $customer, $branch);
@@ -162,11 +199,16 @@ class LoyaltyEngineService
                 'points_delta' => $pointsDelta,
                 'cashback_delta' => $cashbackDelta,
                 'referral_triggered' => $referralTriggered,
+                'duplicate' => false,
             ];
         });
 
-        // Push balance update & motivational message to Wallet
-        $message = $this->buildEarnNotificationMessage($pass->fresh(['program']), $result);
+        if ($result['duplicate']) {
+            return $result;
+        }
+
+        $pass = $pass->fresh(['merchant', 'program', 'customer']);
+        $message = $this->buildEarnNotificationMessage($pass, $result);
         $this->broadcaster->notifyPass($pass, $pass->merchant->name, $message);
 
         return $result;
@@ -177,12 +219,31 @@ class LoyaltyEngineService
         ?Branch $branch = null,
         ?StaffMember $staff = null,
         ?float $cashbackAmount = null,
-        ?string $note = null
+        ?string $note = null,
+        ?string $idempotencyKey = null,
     ): PassTransaction {
-        $pass->loadMissing(['merchant', 'program', 'customer']);
-        $program = $pass->program;
+        $result = DB::transaction(function () use ($pass, $branch, $staff, $cashbackAmount, $note, $idempotencyKey) {
+            $pass = CustomerPass::query()
+                ->with(['merchant', 'program'])
+                ->lockForUpdate()
+                ->findOrFail($pass->id);
+            $program = $pass->program;
 
-        $tx = DB::transaction(function () use ($pass, $program, $branch, $staff, $cashbackAmount, $note) {
+            if ($idempotencyKey !== null) {
+                $existingTransaction = PassTransaction::query()
+                    ->where('merchant_id', $pass->merchant_id)
+                    ->where('idempotency_key', $idempotencyKey)
+                    ->first();
+
+                if ($existingTransaction) {
+                    if ($existingTransaction->customer_pass_id !== $pass->id || $existingTransaction->type !== 'redeem_reward') {
+                        throw new IdempotencyKeyConflictException('مفتاح العملية مستخدم مسبقًا لعملية أخرى.');
+                    }
+
+                    return ['transaction' => $existingTransaction, 'duplicate' => true];
+                }
+            }
+
             $stampsDelta = 0;
             $pointsDelta = 0;
             $cashbackDelta = 0.0;
@@ -216,7 +277,7 @@ class LoyaltyEngineService
             $pass->touchUpdateTag();
             $pass->save();
 
-            return PassTransaction::create([
+            $transaction = PassTransaction::create([
                 'merchant_id' => $pass->merchant_id,
                 'customer_pass_id' => $pass->id,
                 'branch_id' => $branch?->id,
@@ -227,16 +288,24 @@ class LoyaltyEngineService
                 'points_delta' => $pointsDelta,
                 'cashback_delta' => $cashbackDelta,
                 'note' => $note ?: "استبدال مكافأة: {$program->reward_title}",
+                'idempotency_key' => $idempotencyKey,
             ]);
+
+            return ['transaction' => $transaction, 'duplicate' => false];
         });
 
-        $this->broadcaster->notifyPass(
-            $pass,
-            $pass->merchant->name,
-            "تم استبدال مكافأتك ({$program->reward_title}) بنجاح! يسعدنا تقييمك لزيارتنا ⭐"
-        );
+        if (! $result['duplicate']) {
+            $pass->loadMissing(['merchant', 'program']);
+            $this->broadcaster->notifyPass(
+                $pass,
+                $pass->merchant->name,
+                "تم استبدال مكافأتك ({$pass->program->reward_title}) بنجاح! يسعدنا تقييمك لزيارتنا ⭐"
+            );
+        }
 
-        return $tx;
+        $result['transaction']->setAttribute('idempotent_replay', $result['duplicate']);
+
+        return $result['transaction'];
     }
 
     public function grantBonus(
@@ -245,12 +314,14 @@ class LoyaltyEngineService
         int $points = 0,
         float $cashback = 0,
         string $txType = 'manual_adjust',
-        ?string $note = null
+        ?string $note = null,
+        ?Branch $branch = null,
+        ?StaffMember $staff = null,
     ): PassTransaction {
         $pass->loadMissing(['program']);
         $program = $pass->program;
 
-        return DB::transaction(function () use ($pass, $program, $stamps, $points, $cashback, $txType, $note) {
+        return DB::transaction(function () use ($pass, $program, $stamps, $points, $cashback, $txType, $note, $branch, $staff) {
             if ($stamps > 0) {
                 $pass->stamps_balance += $stamps;
                 if ($program->type === 'stamps' && $pass->stamps_balance >= $program->stamps_required) {
@@ -264,6 +335,8 @@ class LoyaltyEngineService
                 $pass->lifetime_points += $points;
                 if ($program->type === 'membership') {
                     $pass->tier_name = $this->resolveTierName($program, $pass->lifetime_points);
+                } elseif ($program->type === 'points' && $program->reward_points_cost > 0) {
+                    $pass->available_rewards = intdiv($pass->points_balance, $program->reward_points_cost);
                 }
             }
 
@@ -277,6 +350,8 @@ class LoyaltyEngineService
             return PassTransaction::create([
                 'merchant_id' => $pass->merchant_id,
                 'customer_pass_id' => $pass->id,
+                'branch_id' => $branch?->id,
+                'staff_member_id' => $staff?->id,
                 'type' => $txType,
                 'stamps_delta' => $stamps,
                 'points_delta' => $points,
@@ -284,6 +359,52 @@ class LoyaltyEngineService
                 'note' => $note,
             ]);
         });
+    }
+
+    public function expireInactivePoints(LoyaltyProgram $program): int
+    {
+        if (! $program->points_expiry_days || $program->points_expiry_days < 1) {
+            return 0;
+        }
+
+        $cutoff = now()->subDays((int) $program->points_expiry_days);
+        $expiredCount = 0;
+
+        CustomerPass::query()
+            ->where('loyalty_program_id', $program->id)
+            ->where('points_balance', '>', 0)
+            ->whereHas('customer', fn ($q) => $q->whereNotNull('last_visit_at')->where('last_visit_at', '<', $cutoff))
+            ->with(['customer', 'merchant'])
+            ->chunkById(100, function ($passes) use ($program, &$expiredCount): void {
+                foreach ($passes as $pass) {
+                    DB::transaction(function () use ($pass, $program, &$expiredCount): void {
+                        $locked = CustomerPass::lockForUpdate()->find($pass->id);
+                        if (! $locked || $locked->points_balance <= 0) {
+                            return;
+                        }
+
+                        $deducted = $locked->points_balance;
+                        $locked->points_balance = 0;
+                        if ($program->type === 'points') {
+                            $locked->available_rewards = 0;
+                        }
+                        $locked->touchUpdateTag();
+                        $locked->save();
+
+                        PassTransaction::create([
+                            'merchant_id' => $locked->merchant_id,
+                            'customer_pass_id' => $locked->id,
+                            'type' => 'manual_adjust',
+                            'points_delta' => -$deducted,
+                            'note' => "انتهاء صلاحية {$deducted} نقطة لعدم النشاط",
+                        ]);
+
+                        $expiredCount++;
+                    });
+                }
+            });
+
+        return $expiredCount;
     }
 
     private function applyReferralBonusIfEligible(
@@ -308,13 +429,13 @@ class LoyaltyEngineService
         $referrerBonus = (int) $program->referral_referrer_bonus;
 
         if ($program->type === 'stamps') {
-            $this->grantBonus($pass, stamps: $friendBonus, txType: 'referral_bonus', note: 'مكافأة الانضمام عبر دعوة صديق');
+            $this->grantBonus($pass, stamps: $friendBonus, txType: 'referral_bonus', note: 'مكافأة الانضمام عبر دعوة صديق', branch: $branch);
             $this->grantBonus($referrerPass, stamps: $referrerBonus, txType: 'referral_bonus', note: "مكافأة دعوة الصديق: {$customer->name}");
         } elseif ($program->type === 'cashback') {
-            $this->grantBonus($pass, cashback: $friendBonus, txType: 'referral_bonus', note: 'مكافأة الانضمام عبر دعوة صديق');
+            $this->grantBonus($pass, cashback: $friendBonus, txType: 'referral_bonus', note: 'مكافأة الانضمام عبر دعوة صديق', branch: $branch);
             $this->grantBonus($referrerPass, cashback: $referrerBonus, txType: 'referral_bonus', note: "مكافأة دعوة الصديق: {$customer->name}");
         } else {
-            $this->grantBonus($pass, points: $friendBonus, txType: 'referral_bonus', note: 'مكافأة الانضمام عبر دعوة صديق');
+            $this->grantBonus($pass, points: $friendBonus, txType: 'referral_bonus', note: 'مكافأة الانضمام عبر دعوة صديق', branch: $branch);
             $this->grantBonus($referrerPass, points: $referrerBonus, txType: 'referral_bonus', note: "مكافأة دعوة الصديق: {$customer->name}");
         }
 
@@ -386,10 +507,10 @@ class LoyaltyEngineService
         $digits = preg_replace('/\D/', '', $phone) ?: '';
 
         if (str_starts_with($digits, '0020')) {
-            $digits = '20'.substr($digits, 4);
-        } elseif (str_starts_with($digits, '20')) {
-            // Already in international Egyptian format.
-        } elseif (str_starts_with($digits, '0') && strlen($digits) >= 10) {
+            $digits = '20'.ltrim(substr($digits, 4), '0');
+        } elseif (str_starts_with($digits, '2001')) {
+            $digits = '20'.substr($digits, 3);
+        } elseif (preg_match('/^01[0125]\d{8}$/', $digits) === 1) {
             $digits = '20'.substr($digits, 1);
         }
 
@@ -401,9 +522,10 @@ class LoyaltyEngineService
         $normalized = $this->normalizePhone($phone);
         $variants = [$normalized];
 
-        if (str_starts_with($normalized, '20') && strlen($normalized) > 2) {
+        if (preg_match('/^201[0125]\d{8}$/', $normalized) === 1) {
             $variants[] = '0'.substr($normalized, 2);
-        } elseif (str_starts_with($normalized, '0')) {
+            $variants[] = '00'.$normalized;
+        } elseif (preg_match('/^01[0125]\d{8}$/', $normalized) === 1) {
             $variants[] = '20'.substr($normalized, 1);
         }
 

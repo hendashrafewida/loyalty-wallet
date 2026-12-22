@@ -37,11 +37,13 @@
         </form>
 
         {{-- Create Automation Rule --}}
-        <form method="POST" action="{{ route('merchant.automations.store') }}" class="lg:col-span-7 rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
+        <form method="POST" action="{{ route('merchant.automations.store') }}"
+              x-data="{ triggerType: @js(old('trigger_type', $birthdayAutomation ? 'birthday' : 'weekly_schedule')) }"
+              class="lg:col-span-7 rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
             @csrf
             <h2 class="font-extrabold text-base">⚙️ {{ $birthdayAutomation ? 'إعدادات الأتمتة ومكافأة عيد الميلاد' : 'إضافة قاعدة أتمتة ذكية جديدة' }}</h2>
             @if($birthdayAutomation)
-                <p class="text-xs text-indigo-700 bg-indigo-50 rounded-xl p-3">توجد قاعدة عيد ميلاد بالفعل؛ حفظ إعداد عيد الميلاد سيحدّثها بدلاً من إنشاء قاعدة مكررة.</p>
+                <p class="text-xs text-indigo-700 bg-indigo-50 rounded-xl p-3">توجد قاعدة عيد ميلاد بالفعل؛ عند اختيار «إشعار وهدية عيد الميلاد» سيتم تحديثها، بينما باقي الأنواع تنشئ قاعدة جديدة.</p>
             @endif
 
             <div class="grid sm:grid-cols-2 gap-3">
@@ -51,18 +53,18 @@
                 </div>
                 <div>
                     <label class="block text-xs font-bold text-slate-600 mb-1">نوع التشغيل</label>
-                    <select name="trigger_type" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm">
-                        <option value="weekly_schedule" {{ old('trigger_type', $birthdayAutomation ? 'birthday' : 'weekly_schedule') === 'weekly_schedule' ? 'selected' : '' }}>إشعار أسبوعي مجدول</option>
-                        <option value="birthday" {{ old('trigger_type', $birthdayAutomation ? 'birthday' : 'weekly_schedule') === 'birthday' ? 'selected' : '' }}>إشعار وهدية عيد الميلاد 🎂</option>
-                        <option value="win_back" {{ old('trigger_type', $birthdayAutomation ? 'birthday' : 'weekly_schedule') === 'win_back' ? 'selected' : '' }}>استرجاع الغائبين (Win-Back)</option>
-                        <option value="near_reward" {{ old('trigger_type', $birthdayAutomation ? 'birthday' : 'weekly_schedule') === 'near_reward' ? 'selected' : '' }}>تذكير بالاقتراب من المكافأة</option>
-                        <option value="points_expiring" {{ old('trigger_type', $birthdayAutomation ? 'birthday' : 'weekly_schedule') === 'points_expiring' ? 'selected' : '' }}>تنبيه قبل انتهاء النقاط</option>
+                    <select name="trigger_type" x-model="triggerType" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm">
+                        <option value="weekly_schedule">إشعار أسبوعي مجدول</option>
+                        <option value="birthday">إشعار وهدية عيد الميلاد 🎂</option>
+                        <option value="win_back">استرجاع الغائبين (Win-Back)</option>
+                        <option value="near_reward">تذكير بالاقتراب من المكافأة</option>
+                        <option value="points_expiring">تنبيه قبل انتهاء النقاط</option>
                     </select>
                 </div>
             </div>
 
             <div class="grid sm:grid-cols-3 gap-3">
-                <div>
+                <div x-show="triggerType === 'weekly_schedule'" x-cloak>
                     <label class="block text-xs font-bold text-slate-600 mb-1">اليوم (للأسبوعي)</label>
                     <select name="day_of_week" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm">
                         <option value="4" {{ (string) old('day_of_week', $birthdayAutomation?->day_of_week ?? 4) === '4' ? 'selected' : '' }}>الخميس</option>
@@ -84,12 +86,12 @@
                 </div>
             </div>
 
-            <div class="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+            <div x-show="triggerType === 'birthday'" x-cloak class="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
                 <h3 class="text-sm font-extrabold">اختيار مكافأة عيد الميلاد</h3>
                 <div class="grid sm:grid-cols-2 gap-3">
                     <div>
                         <label class="block text-xs font-bold text-slate-600 mb-1">نوع المكافأة</label>
-                        <select name="birthday_reward_type" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm">
+                        <select name="birthday_reward_type" :disabled="triggerType !== 'birthday'" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm">
                             @php($selectedBirthdayReward = old('birthday_reward_type', $birthdayAutomation?->birthday_reward_type ?? 'gift'))
                             <option value="gift" {{ $selectedBirthdayReward === 'gift' ? 'selected' : '' }}>هدية</option>
                             <option value="percentage_discount" {{ $selectedBirthdayReward === 'percentage_discount' ? 'selected' : '' }}>خصم بالنسبة المئوية</option>
@@ -101,12 +103,27 @@
                     </div>
                     <div>
                         <label class="block text-xs font-bold text-slate-600 mb-1">القيمة (لا تلزم مع الهدية)</label>
-                        <input type="number" name="birthday_reward_value" value="{{ old('birthday_reward_value', $birthdayAutomation?->birthday_reward_value) }}" min="0.01" max="5000" step="0.01" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm" placeholder="مثال: 10">
+                        <input type="number" name="birthday_reward_value" :disabled="triggerType !== 'birthday'" value="{{ old('birthday_reward_value', $birthdayAutomation?->birthday_reward_value) }}" min="0.01" max="5000" step="0.01" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm" placeholder="مثال: 10">
                     </div>
                 </div>
                 <div>
                     <label class="block text-xs font-bold text-slate-600 mb-1">اسم الهدية أو تفاصيل المكافأة (مثل: على منتجات مختارة)</label>
-                    <input type="text" name="birthday_reward_details" value="{{ old('birthday_reward_details', $birthdayAutomation?->birthday_reward_details) }}" maxlength="255" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm" placeholder="اكتبي اسم الهدية أو شروط العرض">
+                    <input type="text" name="birthday_reward_details" :disabled="triggerType !== 'birthday'" value="{{ old('birthday_reward_details', $birthdayAutomation?->birthday_reward_details) }}" maxlength="255" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm" placeholder="اكتبي اسم الهدية أو شروط العرض">
+                </div>
+            </div>
+
+            <div x-show="triggerType !== 'birthday'" x-cloak class="grid sm:grid-cols-3 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">أختام إضافية (اختياري)</label>
+                    <input type="number" name="bonus_stamps" min="0" max="10" value="{{ old('bonus_stamps', 0) }}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">نقاط إضافية (اختياري)</label>
+                    <input type="number" name="bonus_points" min="0" max="5000" value="{{ old('bonus_points', 0) }}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">كاش باك إضافي (اختياري)</label>
+                    <input type="number" name="bonus_cashback" min="0" max="5000" step="0.5" value="{{ old('bonus_cashback', 0) }}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
                 </div>
             </div>
 

@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Facades\Storage;
 
 class Merchant extends Model
 {
@@ -121,20 +122,163 @@ class Merchant extends Model
 
     public function hasAppleProductionCredentials(): bool
     {
-        $cert = $this->apple_cert_path ?: config('wallet.apple.cert_path');
-        $wwdr = $this->apple_wwdr_path ?: config('wallet.apple.wwdr_path');
+        $cert = $this->resolvedAppleCertPath();
+        $wwdr = $this->resolvedAppleWwdrPath();
+        $passTypeId = $this->resolvedApplePassTypeId();
+        $teamId = $this->resolvedAppleTeamId();
 
         return $this->wallet_mode === 'production'
-            && is_string($cert) && is_file($cert)
-            && is_string($wwdr) && is_file($wwdr);
+            && $cert !== null
+            && $wwdr !== null
+            && $passTypeId !== ''
+            && $teamId !== ''
+            && $teamId !== 'TEAMID1234';
     }
 
     public function hasGoogleProductionCredentials(): bool
     {
-        $sa = $this->google_service_account_path ?: config('wallet.google.service_account_path');
+        $sa = $this->resolvedGoogleServiceAccountPath();
+        $issuerId = $this->resolvedGoogleIssuerId();
 
         return $this->wallet_mode === 'production'
-            && is_string($sa) && is_file($sa);
+            && $sa !== null
+            && $issuerId !== ''
+            && $issuerId !== '3388000000022222222';
+    }
+
+    public function resolvedAppleCertPath(): ?string
+    {
+        return $this->resolveWalletFilePath($this->apple_cert_path, config('wallet.apple.cert_path'));
+    }
+
+    public function resolvedAppleWwdrPath(): ?string
+    {
+        return $this->resolveWalletFilePath($this->apple_wwdr_path, config('wallet.apple.wwdr_path'));
+    }
+
+    public function resolvedGoogleServiceAccountPath(): ?string
+    {
+        return $this->resolveWalletFilePath($this->google_service_account_path, config('wallet.google.service_account_path'));
+    }
+
+    public function resolvedApplePassTypeId(): string
+    {
+        return trim((string) ($this->apple_pass_type_id ?: config('wallet.apple.pass_type_identifier')));
+    }
+
+    public function resolvedAppleTeamId(): string
+    {
+        return trim((string) ($this->apple_team_id ?: config('wallet.apple.team_identifier')));
+    }
+
+    public function resolvedGoogleIssuerId(): string
+    {
+        return trim((string) ($this->google_issuer_id ?: config('wallet.google.issuer_id')));
+    }
+
+    public function googleServiceAccountEmail(): ?string
+    {
+        $saPath = $this->resolvedGoogleServiceAccountPath();
+        if ($saPath === null) {
+            return null;
+        }
+
+        $decoded = json_decode((string) @file_get_contents($saPath), true);
+
+        return is_array($decoded) && is_string($decoded['client_email'] ?? null)
+            ? $decoded['client_email']
+            : null;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    public function appleReadinessIssues(): array
+    {
+        $issues = [];
+        if ($this->wallet_mode !== 'production') {
+            $issues[] = 'وضع التشغيل ما زال Sandbox (للمعاينة فقط).';
+        }
+        if ($this->resolvedApplePassTypeId() === '') {
+            $issues[] = 'Pass Type Identifier غير مُدخل.';
+        }
+        if ($this->resolvedAppleTeamId() === '' || $this->resolvedAppleTeamId() === 'TEAMID1234') {
+            $issues[] = 'Apple Team ID الفعلي غير مُدخل.';
+        }
+        if ($this->resolvedAppleCertPath() === null) {
+            $issues[] = 'ملف شهادة Pass Type (.p12) غير مرفوع أو غير موجود.';
+        }
+        if ($this->resolvedAppleWwdrPath() === null) {
+            $issues[] = 'ملف Apple WWDR CA (.pem) غير مرفوع أو غير موجود.';
+        }
+        if (! str_starts_with(strtolower((string) config('app.url')), 'https://')) {
+            $issues[] = 'رابط الموقع APP_URL ليس HTTPS؛ أجهزة iPhone تشترط HTTPS لتحديث البطاقات.';
+        }
+
+        return $issues;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    public function googleReadinessIssues(): array
+    {
+        $issues = [];
+        if ($this->wallet_mode !== 'production') {
+            $issues[] = 'وضع التشغيل ما زال Sandbox (للمعاينة فقط).';
+        }
+        if ($this->resolvedGoogleIssuerId() === '' || $this->resolvedGoogleIssuerId() === '3388000000022222222') {
+            $issues[] = 'Google Issuer ID الفعلي غير مُدخل.';
+        }
+        if ($this->resolvedGoogleServiceAccountPath() === null) {
+            $issues[] = 'ملف Google Service Account (.json) غير مرفوع أو غير موجود.';
+        }
+        if (! str_starts_with(strtolower((string) config('app.url')), 'https://')) {
+            $issues[] = 'رابط الموقع APP_URL ليس HTTPS؛ خوادم Google ترفض روابط الشعارات المحلية أو غير المشفرة.';
+        }
+
+        return $issues;
+    }
+
+    private function resolveWalletFilePath(?string $primary, ?string $fallback): ?string
+    {
+        foreach ([$primary, $fallback] as $candidate) {
+            if (! is_string($candidate) || trim($candidate) === '') {
+                continue;
+            }
+            $candidate = trim($candidate);
+
+            if (is_file($candidate)) {
+                return $candidate;
+            }
+
+            if (Storage::disk('local')->exists($candidate)) {
+                $resolved = Storage::disk('local')->path($candidate);
+                if (is_file($resolved)) {
+                    return $resolved;
+                }
+            }
+
+            $legacyStoragePath = storage_path('app/'.ltrim($candidate, '/\\'));
+            if (is_file($legacyStoragePath)) {
+                return $legacyStoragePath;
+            }
+
+            // Recover paths previously saved with storage_path('app/...') while stored on local disk (app/private/...).
+            $appPrefix = storage_path('app').DIRECTORY_SEPARATOR;
+            $normalizedCandidate = str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $candidate);
+            if (str_starts_with($normalizedCandidate, $appPrefix)) {
+                $relative = substr($normalizedCandidate, strlen($appPrefix));
+                if (Storage::disk('local')->exists($relative)) {
+                    $resolved = Storage::disk('local')->path($relative);
+                    if (is_file($resolved)) {
+                        return $resolved;
+                    }
+                }
+            }
+        }
+
+        return null;
     }
 
     public function enforceExpiredSubscription(): bool
